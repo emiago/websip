@@ -1,0 +1,119 @@
+package websip
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/emiago/sipgo/sip"
+)
+
+func testContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(context.Background(), 2*time.Second)
+}
+
+func registerTestClient(t *testing.T, c *Client, s *Server) {
+	t.Helper()
+	s.OnRegister(func(req *sip.Request) {
+		if headerValue(req, "TID") == "" {
+			t.Errorf("REGISTER missing TID")
+		}
+		if req.CallID() != nil {
+			t.Errorf("REGISTER should not require Call-ID")
+		}
+		if err := s.Respond(req, 200, "OK", nil); err != nil {
+			t.Errorf("respond register: %v", err)
+		}
+	})
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := c.Register(ctx, sip.NewRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: "example.com"})); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+}
+
+func TestRegisterAndReady(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := NewClient(clientConn)
+	s := NewServer(serverConn)
+	s.OnRegister(func(req *sip.Request) {
+		if err := s.Respond(req, 200, "OK", nil); err != nil {
+			t.Errorf("respond: %v", err)
+		}
+	})
+	ctx, cancel := testContext(t)
+	defer cancel()
+	req := sip.NewRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: "example.com"})
+	res, err := c.Register(ctx, req)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("register = %v, %v", res, err)
+	}
+	if c.State() != StateReady {
+		t.Fatalf("state = %s", c.State())
+	}
+	if s.State() != StateReady {
+		t.Fatalf("server state = %s", s.State())
+	}
+	_ = c.Close()
+}
+
+func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := NewClient(clientConn)
+	s := NewServer(serverConn)
+	registerTestClient(t, c, s)
+	serverDialog := make(chan *ServerDialog, 1)
+	s.OnInvite(func(d *ServerDialog) {
+		serverDialog <- d
+		if err := d.Respond(200, "OK", []byte("answer")); err != nil {
+			t.Errorf("respond: %v", err)
+		}
+	})
+	ctx, cancel := testContext(t)
+	defer cancel()
+	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	d, res, err := c.Invite(ctx, req)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("invite = %v, %v", res, err)
+	}
+	if d.State() != DialogEstablished {
+		t.Fatalf("client dialog state = %s", d.State())
+	}
+	select {
+	case sd := <-serverDialog:
+		if sd.ID() != d.ID() || sd.State() != DialogEstablished {
+			t.Fatalf("server dialog = %s, %s", sd.ID(), sd.State())
+		}
+	case <-ctx.Done():
+		t.Fatal("server did not receive invite")
+	}
+	_ = c.Close()
+}
+
+func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := NewClient(clientConn)
+	s := NewServer(serverConn)
+	registerTestClient(t, c, s)
+	s.OnRequest(func(req *sip.Request, _ *ServerDialog) {
+		if err := s.Respond(req, 200, "OK", nil); err != nil {
+			t.Errorf("respond: %v", err)
+		}
+	})
+	ctx, cancel := testContext(t)
+	defer cancel()
+	first := sip.NewRequest(sip.INFO, sip.Uri{Scheme: "sip", Host: "example.com"})
+	second := sip.NewRequest(sip.INFO, sip.Uri{Scheme: "sip", Host: "example.com"})
+	ensureRequestIdentity(first, "first", 1)
+	ensureRequestIdentity(second, "second", 1)
+	results := make(chan error, 2)
+	go func() { _, err := c.Do(ctx, first); results <- err }()
+	go func() { _, err := c.Do(ctx, second); results <- err }()
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = c.Close()
+}

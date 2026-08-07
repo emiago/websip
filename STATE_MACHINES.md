@@ -7,8 +7,9 @@ and reliable, so WebSIP multiplexes dialogs by `Call-ID`.
 ## Core rules
 
 - `Call-ID` is the dialog/session key on one connection.
-- A response matches `Call-ID + CSeq number + CSeq method`.
-- There is no application-visible transaction ID or `Via` branch ID.
+- A response matches the opaque `TID` echoed by the peer.
+- `TID` is a UUID-style value generated per request. It replaces the
+  correlation role of the SIP `Via` branch without requiring a `Via` header.
 - Each direction of a dialog has at most one outstanding command that requires
   a response.
 - Different `Call-ID` values can progress concurrently on one WebSocket.
@@ -39,14 +40,14 @@ are serialized on the same connection.
 REGISTER sip:example.com SIP/2.0
 From: <sip:alice@example.com>
 To: <sip:alice@example.com>
-Call-ID: register-uuid@example.com
+TID: 550e8400-e29b-41d4-a716-446655440000
 CSeq: 1 REGISTER
 Contact: <sip:alice@client.invalid;transport=ws>;expires=900
 Authorization: Bearer eyJ...
 ```
 
-The response is matched by the registration `Call-ID` and `CSeq`; no separate
-transaction identifier is necessary. `Authorization: Bearer` follows RFC
+The response is matched by the registration `TID`; Call-ID is not needed for
+registration correlation. `Authorization: Bearer` follows RFC
 8898. There is no custom `AUTH` method.
 
 ## Dialog state
@@ -108,14 +109,15 @@ accepted. A connection close moves every non-terminal dialog directly to
 For a dialog with `Call-ID = A`:
 
 ```text
-INVITE  A / CSeq 1  ->  180 / CSeq 1  ->  200 / CSeq 1
-CANCEL  A / CSeq 2  ->  200 / CSeq 2
-BYE     A / CSeq 3  ->  200 / CSeq 3
+INVITE  A / TID i1 / CSeq 1  ->  180 / TID i1  ->  200 / TID i1
+CANCEL  A / TID c1 / CSeq 2  ->  200 / TID c1
+BYE     A / TID b1 / CSeq 3  ->  200 / TID b1
 ```
 
 The receiver keeps the pending command for each direction. A response with an
-unknown `Call-ID`, unexpected CSeq, or wrong method is rejected as an invalid
-dialog message. Since WebSocket is reliable, the sender does not retransmit.
+unknown `TID`, unexpected CSeq, or wrong method is rejected as an invalid
+request/response message. An incoming dialog request uses Call-ID to select the
+session. Since WebSocket is reliable, the sender does not retransmit.
 
 The application deadline for an unanswered invitation may be represented by
 the normal `Expires` header. It is the only required call timer. There are no
@@ -124,7 +126,8 @@ SIP retransmission, ACK, or transaction timers in this profile.
 ## Cancellation race
 
 There can be only one pending `INVITE` for a `Call-ID`, so `CANCEL` needs no
-transaction reference:
+related TID. The CANCEL carries its own TID for its own response, while the
+receiver uses Call-ID to locate the pending INVITE:
 
 - If the server commits cancellation first, `CANCEL` receives `200 OK` and the
   invitation receives `487 Request Terminated`.
