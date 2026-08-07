@@ -1,40 +1,49 @@
 # WebSIP
 
-WebSIP is a small dialog-first SIP/2.0 profile for WebSocket transports. The
-Go package uses `github.com/emiago/sipgo/sip` for parsing and serialization,
-but deliberately does not use sipgo's RFC 3261 transaction layer. Requests and
-responses are correlated by `Call-ID`, CSeq number, and CSeq method.
+WebSIP is a dialog-first SIP/2.0 profile for WebSocket transports. It uses
+`github.com/emiago/sipgo/sip` for parsing and serialization, but intentionally
+does not use sipgo's RFC 3261 transaction layer. Requests and responses are
+correlated by UUID-style `TID`; `Call-ID` selects the dialog.
 
-The transport is supplied by the application through `MessageConn`; a WebSocket
-adapter can therefore use any WebSocket implementation without coupling this
-package to one library.
+The package includes a small adapter for `nhooyr.io/websocket`, while the
+`MessageConn` interface remains available for other WebSocket libraries.
 
-```go
-clientConn, serverConn := websip.NewMemoryConnPair() // use a WebSocket adapter in production
-client := websip.NewClient(clientConn)
-server := websip.NewServer(serverConn)
+## Run a real two-process example
 
-server.OnRegister(func(req *sip.Request) {
-	// Validate Authorization: Bearer and apply discovery policy here.
-	_ = server.Respond(req, 200, "OK", nil)
-})
-server.OnInvite(func(dialog *websip.ServerDialog) {
-	// Inspect dialog.InitialRequest() through your application handler and create
-	// the WebRTC offer/answer. The body is carried as ordinary SIP MIME data.
-	_ = dialog.Respond(200, "OK", []byte("answer"))
-})
+The example starts a plain WebSocket WebSIP server in one terminal and a client in another.
+It demonstrates REGISTER, OAuth-style bearer transport, INVITE with an SDP-like
+body, a 200 response, and BYE. It is a signaling example; a browser WebRTC
+client would replace the sample SDP with `RTCPeerConnection` offer/answer data.
 
-ctx := context.Background()
-_, _ = client.Register(ctx, sip.NewRequest(sip.REGISTER,
-	sip.Uri{Scheme: "sip", Host: "example.com"}))
+Terminal 1:
 
-invite := sip.NewRequest(sip.INVITE,
-	sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
-dialog, _, _ := client.Invite(ctx, invite)
-_, _ = dialog.Bye(ctx, invite.Recipient)
+```sh
+go run ./examples/server
 ```
 
-`NewMemoryConnPair` is intended for tests and examples. Production code should
-wrap its WebSocket library with the three `MessageConn` methods. See
-[PROTOCOL.md](PROTOCOL.md) and [STATE_MACHINES.md](STATE_MACHINES.md) for the
-wire profile and lifecycle rules.
+Terminal 2:
+
+```sh
+go run ./examples/client -url ws://localhost:8080/websip -token demo-token
+```
+
+The complete programs are [examples/server/main.go](examples/server/main.go)
+and [examples/client/main.go](examples/client/main.go). The server example
+accepts the demonstration token; production code should use WSS and validate
+the bearer token, Origin, authorized identities, and requested destination.
+
+## Package model
+
+```text
+Client / Server
+       |
+       +-- MessageConn
+              |
+              +-- WebSocketConn (nhooyr.io/websocket)
+              +-- application-defined adapter
+```
+
+`NewMemoryConnPair` is intentionally reserved for unit tests. Protocol scope,
+state machines, WebRTC profiles, discovery, and ordinary SIP gateway behavior
+are documented in [PROTOCOL.md](PROTOCOL.md), [STATE_MACHINES.md](STATE_MACHINES.md),
+and [ARCHITECTURE.md](ARCHITECTURE.md).

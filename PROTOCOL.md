@@ -8,12 +8,15 @@ It targets browser, service, and AI-agent sessions, with WebRTC audio as the
 primary profile.
 
 The state machine is defined in [STATE_MACHINES.md](STATE_MACHINES.md).
+Deployment topology, discovery, WebRTC profiles, SIP gateway mapping, and the
+v1 boundary are defined in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Core decisions
 
 - WebSocket subprotocol: websip.v1.
 - One complete SIP message per WebSocket message.
-- WSS is required in production.
+- WebSocket and WebSocket Secure (`ws://` and `wss://`) are both valid
+  transports; production deployments should use WSS.
 - WebSIP multiplexes dialogs by Call-ID.
 - Responses match an opaque TID (transaction identifier) echoed by the peer.
 - TID values are UUID-style opaque values (UUIDv4 is the default); they replace
@@ -30,9 +33,11 @@ The state machine is defined in [STATE_MACHINES.md](STATE_MACHINES.md).
 - Bodies are arbitrary MIME data. SDP and trickle ICE are optional profiles.
 
 This keeps SIP message syntax and useful headers while intentionally replacing
-the RFC 3261 transaction layer with a simpler dialog interaction model. A
-full SIP stack therefore needs an adapter; a SIP parser can still parse the
-messages.
+the RFC 3261 transaction layer with a simpler dialog interaction model. RFC
+7118 already defines full SIP over WebSocket; WebSIP is a distinct, reduced
+profile rather than an alternative name for full SIP over WebSocket. A full
+SIP stack therefore needs a stateful adapter or B2BUA; a SIP parser can still
+parse the messages.
 
 ## Transport and framing
 
@@ -44,10 +49,13 @@ Sec-WebSocket-Protocol: websip.v1
 
 Every WebSIP message occupies one WebSocket message. Text frames carry UTF-8
 messages. Binary frames carry a UTF-8 header section followed by an arbitrary
-MIME body. The header section ends with CRLF CRLF. Content-Length is not sent.
+MIME body. The header section ends with CRLF CRLF. Content-Length is normally
+unnecessary because WebSocket preserves message boundaries. A receiver MUST
+accept Content-Length when present for compatibility with SIP libraries and
+gateways; the WebSocket frame remains authoritative for message boundaries.
 
 Participants are addressed with SIP URIs such as sip:bob@example.net. Mapping
-a SIP domain to a WSS endpoint is deployment configuration in v1. A generic
+a SIP domain to a WebSocket endpoint is deployment configuration in v1. A generic
 HTTP or WebSocket reverse proxy may forward frames without parsing SIP; that
 infrastructure is below WebSIP.
 
@@ -108,6 +116,10 @@ WWW-Authenticate: Bearer. Browser token acquisition, normally authorization
 code plus PKCE, is outside WebSIP. A server-to-server connection uses the
 server's own audience-restricted credential; browser tokens are not forwarded.
 
+REGISTER authenticates the already-established WebSocket connection. Endpoint
+discovery before opening the WebSocket is deployment-specific; see
+[ARCHITECTURE.md](ARCHITECTURE.md).
+
 When a WebSocket closes, its registration and dialogs are removed in v1.
 Reconnection/resumption is deliberately deferred.
 
@@ -133,7 +145,9 @@ or consume ACK for a full RFC 3261 peer.
 Only one response-requiring command may be outstanding per direction of a
 Call-ID. Different Call-IDs can be fully concurrent. Expires may provide an
 application invitation deadline; there are no SIP retransmission or ACK
-timers.
+timers. Implementations should enforce message/header limits and define
+behavior for duplicate TIDs, stale responses, and requests for terminated
+dialogs; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Proxy and B2BUA roles
 

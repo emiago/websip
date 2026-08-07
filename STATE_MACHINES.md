@@ -4,6 +4,9 @@ This document defines the simplified state model. It intentionally does not
 implement SIP's independent transaction layer. WebSocket messages are ordered
 and reliable, so WebSIP multiplexes dialogs by `Call-ID`.
 
+Deployment topology, discovery, WebRTC profiles, SIP gateway mapping, and the
+v1 boundary are defined in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Core rules
 
 - `Call-ID` is the dialog/session key on one connection.
