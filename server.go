@@ -75,6 +75,7 @@ func (s *Server) AcceptDialog(req *sip.Request) (*ServerDialog, error) {
 		return nil, ErrDialogExists
 	}
 	d := &ServerDialog{Dialog: newDialog(s.Endpoint, id, DialogIncomingPending), invite: req}
+	d.recipient = req.Recipient
 	s.dialogs[id] = d
 	return d, nil
 }
@@ -104,6 +105,7 @@ func (s *Server) Invite(ctx context.Context, req *sip.Request) (*ServerDialog, *
 		return nil, nil, ErrDialogExists
 	}
 	d := &ServerDialog{Dialog: newDialog(s.Endpoint, id, DialogOutgoingPending), invite: req}
+	d.recipient = req.Recipient
 	s.dialogs[id] = d
 	s.mu.Unlock()
 	res, err := s.Endpoint.Do(ctx, req)

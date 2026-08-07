@@ -28,14 +28,14 @@ func registerTestClient(t *testing.T, c *Client, s *Server) {
 	})
 	ctx, cancel := testContext(t)
 	defer cancel()
-	if _, err := c.Register(ctx, sip.NewRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: "example.com"})); err != nil {
+	if _, err := c.Register(ctx); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 }
 
 func TestRegisterAndReady(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClient(clientConn)
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServer(serverConn)
 	s.OnRegister(func(req *sip.Request) {
 		if err := s.Respond(req, 200, "OK", nil); err != nil {
@@ -44,8 +44,7 @@ func TestRegisterAndReady(t *testing.T) {
 	})
 	ctx, cancel := testContext(t)
 	defer cancel()
-	req := sip.NewRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: "example.com"})
-	res, err := c.Register(ctx, req)
+	res, err := c.Register(ctx)
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("register = %v, %v", res, err)
 	}
@@ -58,9 +57,34 @@ func TestRegisterAndReady(t *testing.T) {
 	_ = c.Close()
 }
 
+func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	s := NewServer(serverConn)
+	s.OnRegister(func(req *sip.Request) {
+		if err := s.Respond(req, 200, "OK", nil); err != nil {
+			t.Errorf("respond: %v", err)
+		}
+	})
+	transport := TransportFunc(func(context.Context, string) (MessageConn, error) {
+		return clientConn, nil
+	})
+	c, err := NewClient(context.Background(), "test://endpoint",
+		WithTransport(transport),
+		WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := c.Register(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+}
+
 func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClient(clientConn)
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServer(serverConn)
 	registerTestClient(t, c, s)
 	serverDialog := make(chan *ServerDialog, 1)
@@ -72,8 +96,7 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	})
 	ctx, cancel := testContext(t)
 	defer cancel()
-	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
-	d, res, err := c.Invite(ctx, req)
+	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("invite = %v, %v", res, err)
 	}
@@ -93,7 +116,7 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClient(clientConn)
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServer(serverConn)
 	registerTestClient(t, c, s)
 	s.OnRequest(func(req *sip.Request, _ *ServerDialog) {

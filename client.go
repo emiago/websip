@@ -2,6 +2,8 @@ package websip
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
@@ -9,14 +11,62 @@ import (
 
 type ClientOption func(*clientConfig)
 
-type clientConfig struct{ parser *sip.Parser }
+type clientConfig struct {
+	parser      *sip.Parser
+	transport   Transport
+	identity    sip.Uri
+	registrar   sip.Uri
+	bearerToken string
+	header      http.Header
+}
 
 func WithParser(parser *sip.Parser) ClientOption {
 	return func(c *clientConfig) { c.parser = parser }
 }
 
-// Client is a WebSIP user-agent endpoint. The underlying connection is
-// already established; Register performs the connection-level discovery step.
+func WithTransport(transport Transport) ClientOption {
+	return func(c *clientConfig) { c.transport = transport }
+}
+
+func WithIdentity(identity sip.Uri) ClientOption {
+	return func(c *clientConfig) { c.identity = identity }
+}
+
+func WithRegistrar(registrar sip.Uri) ClientOption {
+	return func(c *clientConfig) { c.registrar = registrar }
+}
+
+func WithBearerToken(token string) ClientOption {
+	return func(c *clientConfig) { c.bearerToken = token }
+}
+
+func WithHTTPHeader(header http.Header) ClientOption {
+	return func(c *clientConfig) { c.header = header }
+}
+
+// RequestOption customizes a request built by Client.Register or Client.Invite.
+type RequestOption func(*sip.Request)
+
+func WithHeader(header sip.Header) RequestOption {
+	return func(req *sip.Request) {
+		if header != nil {
+			req.AppendHeader(header)
+		}
+	}
+}
+
+func WithBody(contentType string, body []byte) RequestOption {
+	return func(req *sip.Request) {
+		if contentType != "" && headerValue(req, "Content-Type") == "" {
+			req.AppendHeader(sip.NewHeader("Content-Type", contentType))
+		}
+		req.SetBody(body)
+	}
+}
+
+// Client is a WebSIP user-agent endpoint. NewClient creates its transport
+// connection; NewClientWithConn is available for accepted connections and
+// tests.
 type Client struct {
 	*Endpoint
 	mu         sync.Mutex
@@ -24,6 +74,9 @@ type Client struct {
 	onInvite   func(*ClientDialog)
 	onRequest  func(*sip.Request)
 	registerMu sync.Mutex
+	identity   sip.Uri
+	registrar  sip.Uri
+	bearer     string
 }
 
 // OnInvite receives an incoming INVITE on a READY client connection.
@@ -53,30 +106,62 @@ func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error
 	return c.Endpoint.Do(ctx, req)
 }
 
-func NewClient(conn MessageConn, options ...ClientOption) *Client {
+func NewClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
 	cfg := clientConfig{}
 	for _, option := range options {
 		option(&cfg)
 	}
-	c := &Client{Endpoint: newEndpoint(conn, cfg.parser), dialogs: make(map[string]*ClientDialog)}
+	if target == "" {
+		return nil, ErrInvalidMessage
+	}
+	if cfg.transport == nil {
+		cfg.transport = &WebSocketTransport{HTTPClient: nil, Header: cfg.header}
+	}
+	conn, err := cfg.transport.Dial(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return newClient(conn, cfg), nil
+}
+
+// NewClientWithConn wraps an already-created connection. Servers accepting a
+// WebSocket and tests commonly use this constructor.
+func NewClientWithConn(conn MessageConn, options ...ClientOption) *Client {
+	cfg := clientConfig{}
+	for _, option := range options {
+		option(&cfg)
+	}
+	return newClient(conn, cfg)
+}
+
+func newClient(conn MessageConn, cfg clientConfig) *Client {
+	c := &Client{
+		Endpoint:  newEndpoint(conn, cfg.parser),
+		dialogs:   make(map[string]*ClientDialog),
+		identity:  cfg.identity,
+		registrar: cfg.registrar,
+		bearer:    cfg.bearerToken,
+	}
 	c.Endpoint.OnRequest(c.routeRequest)
 	return c
 }
 
 // Register sends the one connection-scoped REGISTER request. A successful
 // final response transitions the connection to READY.
-func (c *Client) Register(ctx context.Context, req *sip.Request) (*sip.Response, error) {
-	if req == nil || req.Method != sip.REGISTER {
-		return nil, ErrInvalidMessage
-	}
+func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.Response, error) {
 	if !c.registerMu.TryLock() {
 		return nil, ErrCommandInProgress
 	}
 	defer c.registerMu.Unlock()
-	if req.CSeq() == nil {
-		req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: req.Method})
+	if c.identity.Host == "" {
+		return nil, fmt.Errorf("%w: client identity is required", ErrInvalidMessage)
 	}
-	ensureTID(req)
+	recipient := c.registrar
+	if recipient.Host == "" {
+		recipient = c.identity
+		recipient.User = ""
+	}
+	req := c.buildRequest(sip.REGISTER, recipient, options...)
 	c.setState(StateRegistering)
 	res, err := c.Endpoint.Do(ctx, req)
 	if err != nil {
@@ -91,12 +176,16 @@ func (c *Client) Register(ctx context.Context, req *sip.Request) (*sip.Response,
 	return res, nil
 }
 
-// Invite creates and returns a new client-side dialog after a successful
-// INVITE response. Different Call-IDs always represent different dialogs.
-func (c *Client) Invite(ctx context.Context, req *sip.Request) (*ClientDialog, *sip.Response, error) {
-	if req == nil || req.Method != sip.INVITE {
+// Invite builds and sends an INVITE to to, returning a dialog after a
+// successful final response.
+func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOption) (*ClientDialog, *sip.Response, error) {
+	if to.Host == "" {
 		return nil, nil, ErrInvalidMessage
 	}
+	if c.identity.Host == "" {
+		return nil, nil, fmt.Errorf("%w: client identity is required", ErrInvalidMessage)
+	}
+	req := c.buildRequest(sip.INVITE, to, options...)
 	callID := ensureRequestIdentity(req, "", 1)
 	c.mu.Lock()
 	if _, exists := c.dialogs[callID]; exists {
@@ -104,6 +193,7 @@ func (c *Client) Invite(ctx context.Context, req *sip.Request) (*ClientDialog, *
 		return nil, nil, ErrDialogExists
 	}
 	d := &ClientDialog{Dialog: newDialog(c.Endpoint, callID, DialogOutgoingPending), invite: req}
+	d.recipient = req.Recipient
 	c.dialogs[callID] = d
 	c.mu.Unlock()
 	res, err := c.Do(ctx, req)
@@ -118,6 +208,37 @@ func (c *Client) Invite(ctx context.Context, req *sip.Request) (*ClientDialog, *
 		c.removeDialog(callID)
 	}
 	return d, res, nil
+}
+
+func (c *Client) buildRequest(method sip.RequestMethod, recipient sip.Uri, options ...RequestOption) *sip.Request {
+	req := sip.NewRequest(method, recipient)
+	for _, option := range options {
+		if option != nil {
+			option(req)
+		}
+	}
+	if headerValue(req, "From") == "" {
+		req.AppendHeader(sip.NewHeader("From", sipAddress(c.identity)))
+	}
+	if headerValue(req, "To") == "" {
+		to := recipient
+		req.AppendHeader(sip.NewHeader("To", sipAddress(to)))
+	}
+	if c.bearer != "" && headerValue(req, "Authorization") == "" {
+		req.AppendHeader(sip.NewHeader("Authorization", "Bearer "+c.bearer))
+	}
+	if req.CSeq() == nil {
+		req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: method})
+	}
+	ensureTID(req)
+	return req
+}
+
+func sipAddress(uri sip.Uri) string {
+	if uri.Scheme == "" {
+		uri.Scheme = "sip"
+	}
+	return "<" + uri.String() + ">"
 }
 
 func (c *Client) Dialog(callID string) (*ClientDialog, error) {
@@ -150,6 +271,7 @@ func (c *Client) routeRequest(req *sip.Request) {
 			d = existing
 		} else {
 			d = &ClientDialog{Dialog: newDialog(c.Endpoint, req.CallID().Value(), DialogIncomingPending), invite: req}
+			d.recipient = req.Recipient
 			c.dialogs[req.CallID().Value()] = d
 		}
 		h = c.onInvite

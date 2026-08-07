@@ -45,12 +45,13 @@ func (s DialogState) String() string {
 // Dialog is common state shared by client and server dialogs. Call-ID is the
 // complete WebSIP dialog key; no tags or transaction identifiers are needed.
 type Dialog struct {
-	ep      *Endpoint
-	id      string
-	mu      sync.Mutex
-	state   DialogState
-	nextSeq uint32
-	onReq   func(*sip.Request)
+	ep        *Endpoint
+	id        string
+	mu        sync.Mutex
+	state     DialogState
+	nextSeq   uint32
+	recipient sip.Uri
+	onReq     func(*sip.Request)
 }
 
 func newDialog(ep *Endpoint, id string, state DialogState) *Dialog {
@@ -117,7 +118,14 @@ func (d *Dialog) Do(ctx context.Context, req *sip.Request) (*sip.Response, error
 	return res, nil
 }
 
-func (d *Dialog) Bye(ctx context.Context, recipient sip.Uri) (*sip.Response, error) {
+func (d *Dialog) Bye(ctx context.Context, recipients ...sip.Uri) (*sip.Response, error) {
+	recipient := d.recipient
+	if len(recipients) > 0 {
+		recipient = recipients[0]
+	}
+	if recipient.Host == "" {
+		return nil, ErrInvalidMessage
+	}
 	return d.Do(ctx, sip.NewRequest(sip.BYE, recipient))
 }
 

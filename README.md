@@ -34,6 +34,26 @@ the bearer token, Origin, authorized identities, and requested destination.
 
 ## Package model
 
+The normal client path creates the WebSocket and builds SIP requests internally:
+
+```go
+client, err := websip.NewClient(ctx, "wss://example.com/websip",
+	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
+	websip.WithBearerToken(token))
+if err != nil {
+	log.Fatal(err)
+}
+if _, err := client.Register(ctx); err != nil {
+	log.Fatal(err)
+}
+dialog, _, err := client.Invite(ctx,
+	sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"},
+	websip.WithBody("application/sdp", offer))
+```
+
+`NewClientWithConn` and `NewEndpoint` remain available for accepted connections,
+custom transports, proxies, and tests.
+
 ```text
 Client / Server
        |

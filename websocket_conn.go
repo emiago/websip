@@ -14,6 +14,23 @@ const WebSocketSubprotocol = "websip.v1"
 // message maps to exactly one WebSIP message.
 type WebSocketConn struct{ conn *websocket.Conn }
 
+// WebSocketTransport is the default client transport. It supports both
+// ws:// and wss:// targets.
+type WebSocketTransport struct {
+	HTTPClient *http.Client
+	Header     http.Header
+}
+
+func NewWebSocketTransport() *WebSocketTransport { return &WebSocketTransport{} }
+
+func (t *WebSocketTransport) Dial(ctx context.Context, target string) (MessageConn, error) {
+	conn, _, err := DialWebSocketWithHTTPClient(ctx, target, t.Header, t.HTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
 func NewWebSocketConn(conn *websocket.Conn) *WebSocketConn {
 	return &WebSocketConn{conn: conn}
 }

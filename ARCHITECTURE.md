@@ -277,8 +277,9 @@ Keeping these gateway-only prevents WebSIP from growing back into full SIP.
 
 The current Go library establishes the parser, connection dispatcher, TID
 correlation, registration state, dialog objects, a concrete nhooyr WebSocket
-adapter, and a test transport. Before it should claim v1 wire conformance, it
-still needs:
+adapter, client-side request builders, a small internal TID transaction layer,
+and a test transport. Before it should claim v1 wire conformance, it still
+needs:
 
 - additional WebSocket adapter options and production policy hooks;
 - mandatory-header and state validation for inbound messages;

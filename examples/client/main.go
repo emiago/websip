@@ -20,31 +20,24 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	conn, _, err := websip.DialWebSocket(ctx, *url, nil)
+	client, err := websip.NewClient(ctx, *url,
+		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
+		websip.WithBearerToken(*token))
 	if err != nil {
 		log.Fatal(err)
 	}
-	client := websip.NewClient(conn)
 
-	register := sip.NewRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: "example.com"})
-	register.AppendHeader(sip.NewHeader("From", "<sip:alice@example.com>"))
-	register.AppendHeader(sip.NewHeader("To", "<sip:alice@example.com>"))
-	register.AppendHeader(sip.NewHeader("Authorization", "Bearer "+*token))
-	if _, err := client.Register(ctx, register); err != nil {
+	if _, err := client.Register(ctx); err != nil {
 		log.Fatal(err)
 	}
 
-	invite := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "demo", Host: "example.com"})
-	invite.AppendHeader(sip.NewHeader("From", "<sip:alice@example.com>"))
-	invite.AppendHeader(sip.NewHeader("To", "<sip:demo@example.com>"))
-	invite.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
-	invite.SetBody([]byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n"))
-
-	dialog, response, err := client.Invite(ctx, invite)
+	dialog, response, err := client.Invite(ctx,
+		sip.Uri{Scheme: "sip", User: "demo", Host: "example.com"},
+		websip.WithBody("application/sdp", []byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n")))
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("INVITE response: %d %s, dialog=%s\n", response.StatusCode, response.Reason, dialog.ID())
 	<-ctx.Done()
-	_, _ = dialog.Bye(context.Background(), invite.Recipient)
+	_, _ = dialog.Bye(context.Background())
 }

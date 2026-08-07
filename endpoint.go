@@ -54,21 +54,9 @@ func (s ConnectionState) String() string {
 	}
 }
 
-type responseKey struct {
-	tid string
-}
-
-type responseResult struct {
-	response *sip.Response
-	err      error
-}
-
-type pendingResponse struct {
-	final chan responseResult
-}
-
-// Endpoint contains the request/response dispatcher shared by Client and
-// Server. It is intentionally not a SIP transaction layer.
+// Endpoint contains the transport, parser, and small WebSIP transaction
+// dispatcher shared by Client and Server. It is intentionally not an RFC 3261
+// transaction layer.
 type Endpoint struct {
 	conn   MessageConn
 	parser *sip.Parser
@@ -76,7 +64,7 @@ type Endpoint struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	state   ConnectionState
-	pending map[responseKey]*pendingResponse
+	tx      *transactionLayer
 	done    chan struct{}
 	onReq   func(*sip.Request)
 	onProv  func(*sip.Response)
@@ -88,11 +76,11 @@ func newEndpoint(conn MessageConn, parser *sip.Parser) *Endpoint {
 		parser = sip.NewParser()
 	}
 	e := &Endpoint{
-		conn:    conn,
-		parser:  parser,
-		state:   StateConnecting,
-		pending: make(map[responseKey]*pendingResponse),
-		done:    make(chan struct{}),
+		conn:   conn,
+		parser: parser,
+		state:  StateConnecting,
+		tx:     newTransactionLayer(),
+		done:   make(chan struct{}),
 	}
 	go e.readLoop()
 	return e
@@ -138,34 +126,31 @@ func (e *Endpoint) OnProvisional(handler func(*sip.Response)) {
 // request's opaque TID; Call-ID is used separately for dialog routing.
 func (e *Endpoint) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
 	ensureTID(req)
-	key, err := requestKey(req)
+	if err := validateRequest(req); err != nil {
+		return nil, err
+	}
+	t, err := e.tx.start(req)
 	if err != nil {
 		return nil, err
 	}
-
-	p := &pendingResponse{final: make(chan responseResult, 1)}
 	e.mu.Lock()
 	if e.state == StateClosed || e.state == StateClosing {
 		e.mu.Unlock()
+		e.tx.cancel(t.tid)
 		return nil, ErrClosed
 	}
-	if _, exists := e.pending[key]; exists {
-		e.mu.Unlock()
-		return nil, ErrCommandInProgress
-	}
-	e.pending[key] = p
 	e.mu.Unlock()
 
 	if err := e.write(req); err != nil {
-		e.removePending(key)
+		e.tx.cancel(t.tid)
 		return nil, err
 	}
 
 	select {
-	case result := <-p.final:
+	case result := <-t.final:
 		return result.response, result.err
 	case <-ctx.Done():
-		e.removePending(key)
+		e.tx.cancel(t.tid)
 		return nil, ctx.Err()
 	case <-e.done:
 		return nil, ErrClosed
@@ -178,6 +163,12 @@ func (e *Endpoint) Write(msg sip.Message) error {
 	if msg == nil {
 		return ErrInvalidMessage
 	}
+	if req, ok := msg.(*sip.Request); ok {
+		ensureTID(req)
+		if err := validateRequest(req); err != nil {
+			return err
+		}
+	}
 	return e.write(msg)
 }
 
@@ -188,12 +179,6 @@ func (e *Endpoint) write(msg sip.Message) error {
 		return ErrClosed
 	}
 	return e.conn.WriteMessage(context.Background(), []byte(msg.String()))
-}
-
-func (e *Endpoint) removePending(key responseKey) {
-	e.mu.Lock()
-	delete(e.pending, key)
-	e.mu.Unlock()
 }
 
 func (e *Endpoint) readLoop() {
@@ -223,8 +208,7 @@ func (e *Endpoint) readLoop() {
 }
 
 func (e *Endpoint) handleResponse(res *sip.Response) {
-	key, err := responseKeyOf(res)
-	if err != nil {
+	if _, err := responseTID(res); err != nil {
 		return
 	}
 	if res.IsProvisional() {
@@ -236,29 +220,17 @@ func (e *Endpoint) handleResponse(res *sip.Response) {
 		}
 		return
 	}
-
-	e.mu.Lock()
-	p := e.pending[key]
-	if p != nil {
-		delete(e.pending, key)
-	}
-	e.mu.Unlock()
-	if p != nil {
-		p.final <- responseResult{response: res}
+	t, result := e.tx.complete(res)
+	if t != nil {
+		t.final <- result
 	}
 }
 
 func (e *Endpoint) fail(err error) {
 	e.close.Do(func() {
-		e.mu.Lock()
-		e.state = StateClosed
-		pending := e.pending
-		e.pending = make(map[responseKey]*pendingResponse)
-		e.mu.Unlock()
+		e.setState(StateClosed)
 		close(e.done)
-		for _, p := range pending {
-			p.final <- responseResult{err: fmt.Errorf("%w: %v", ErrClosed, err)}
-		}
+		e.tx.fail(err)
 	})
 }
 
@@ -269,29 +241,29 @@ func (e *Endpoint) Close() error {
 	return e.conn.Close()
 }
 
-func requestKey(req *sip.Request) (responseKey, error) {
+func validateRequest(req *sip.Request) error {
 	if req == nil || req.CSeq() == nil {
-		return responseKey{}, ErrInvalidMessage
+		return ErrInvalidMessage
 	}
 	if req.CSeq().MethodName != req.Method {
-		return responseKey{}, fmt.Errorf("%w: CSeq method %q does not match %q", ErrInvalidMessage, req.CSeq().MethodName, req.Method)
+		return fmt.Errorf("%w: CSeq method %q does not match %q", ErrInvalidMessage, req.CSeq().MethodName, req.Method)
 	}
 	tid := headerValue(req, "TID")
 	if tid == "" {
-		return responseKey{}, fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
+		return fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
 	}
-	return responseKey{tid: tid}, nil
+	return nil
 }
 
-func responseKeyOf(res *sip.Response) (responseKey, error) {
+func responseTID(res *sip.Response) (string, error) {
 	if res == nil || res.CSeq() == nil {
-		return responseKey{}, ErrInvalidMessage
+		return "", ErrInvalidMessage
 	}
 	tid := headerValue(res, "TID")
 	if tid == "" {
-		return responseKey{}, fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
+		return "", fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
 	}
-	return responseKey{tid: tid}, nil
+	return tid, nil
 }
 
 func headerValue(msg sip.Message, name string) string {
