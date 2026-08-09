@@ -11,7 +11,8 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// DialogState is the deliberately small WebSIP dialog state machine.
+// DialogState is intentionally smaller than SIP's transaction/dialog state
+// machine while retaining the useful sipgo-style lifecycle hooks.
 type DialogState uint8
 
 const (
@@ -42,23 +43,33 @@ func (s DialogState) String() string {
 	}
 }
 
-// Dialog is common state shared by client and server dialogs. Call-ID is the
-// complete WebSIP dialog key; no tags or transaction identifiers are needed.
+// Dialog is the shared state and request builder for both dialog roles. The
+// initial request/response are exposed read-only, like sipgo's Dialog.
 type Dialog struct {
-	ep        *Endpoint
-	id        string
-	mu        sync.Mutex
-	state     DialogState
-	nextSeq   uint32
-	recipient sip.Uri
-	onReq     func(*sip.Request)
+	ep             *Endpoint
+	id             string
+	InviteRequest  *sip.Request
+	InviteResponse *sip.Response
+	recipient      sip.Uri
+	mu             sync.Mutex
+	state          DialogState
+	nextSeq        uint32
+	lastSeq        uint32
+	ctx            context.Context
+	cancel         context.CancelFunc
+	onState        []func(DialogState)
+	onReq          func(*sip.Request)
+	stateRead      []chan DialogState
+	onEnd          func()
 }
 
 func newDialog(ep *Endpoint, id string, state DialogState) *Dialog {
-	return &Dialog{ep: ep, id: id, state: state, nextSeq: 1}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Dialog{ep: ep, id: id, state: state, nextSeq: 1, ctx: ctx, cancel: cancel}
 }
 
-func (d *Dialog) ID() string { return d.id }
+func (d *Dialog) ID() string     { return d.id }
+func (d *Dialog) CallID() string { return d.id }
 
 func (d *Dialog) State() DialogState {
 	d.mu.Lock()
@@ -66,13 +77,77 @@ func (d *Dialog) State() DialogState {
 	return d.state
 }
 
-func (d *Dialog) setState(state DialogState) {
+// LoadState is the sipgo-compatible spelling for State.
+func (d *Dialog) LoadState() DialogState { return d.State() }
+
+func (d *Dialog) Context() context.Context { return d.ctx }
+
+// CSEQ returns the most recently assigned local dialog sequence number.
+func (d *Dialog) CSEQ() uint32 {
 	d.mu.Lock()
-	d.state = state
+	defer d.mu.Unlock()
+	return d.lastSeq
+}
+
+func (d *Dialog) OnState(handler func(DialogState)) {
+	if handler == nil {
+		return
+	}
+	d.mu.Lock()
+	d.onState = append(d.onState, handler)
 	d.mu.Unlock()
 }
 
-// OnRequest receives in-dialog requests routed by the owning Server or Client.
+func (d *Dialog) StateRead() <-chan DialogState {
+	ch := make(chan DialogState, 4)
+	d.mu.Lock()
+	d.stateRead = append(d.stateRead, ch)
+	d.mu.Unlock()
+	return ch
+}
+
+func (d *Dialog) setState(state DialogState) {
+	d.mu.Lock()
+	if d.state == state {
+		d.mu.Unlock()
+		return
+	}
+	d.state = state
+	handlers := append([]func(DialogState){}, d.onState...)
+	readers := append([]chan DialogState(nil), d.stateRead...)
+	onEnd := d.onEnd
+	if state == DialogTerminated && d.cancel != nil {
+		d.cancel()
+	}
+	d.mu.Unlock()
+	for _, handler := range handlers {
+		handler(state)
+	}
+	for _, ch := range readers {
+		select {
+		case ch <- state:
+		default:
+		}
+	}
+	if state == DialogTerminated && onEnd != nil {
+		onEnd()
+	}
+}
+
+func (d *Dialog) setInvite(req *sip.Request) {
+	d.mu.Lock()
+	d.InviteRequest = req
+	if req != nil {
+		d.recipient = req.Recipient
+		if cseq := req.CSeq(); cseq != nil {
+			d.lastSeq = cseq.SeqNo
+			d.nextSeq = cseq.SeqNo + 1
+		}
+	}
+	d.mu.Unlock()
+}
+
+// OnRequest receives in-dialog requests routed by the owning role handle.
 func (d *Dialog) OnRequest(handler func(*sip.Request)) {
 	d.mu.Lock()
 	d.onReq = handler
@@ -81,41 +156,109 @@ func (d *Dialog) OnRequest(handler func(*sip.Request)) {
 
 func (d *Dialog) dispatch(req *sip.Request) {
 	d.mu.Lock()
-	h := d.onReq
+	handler := d.onReq
 	d.mu.Unlock()
-	if h != nil {
-		go h(req)
+	if handler != nil {
+		go handler(req)
 	}
 }
 
-// Do sends an in-dialog request and waits for the final response.
-func (d *Dialog) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
+// ReadRequest is an explicit request-routing hook for applications managing
+// dialog muxing themselves.
+func (d *Dialog) ReadRequest(req *sip.Request) error {
+	if req == nil || req.CallID() == nil || req.CallID().Value() != d.id {
+		return ErrDialogNotFound
+	}
+	d.dispatch(req)
+	return nil
+}
+
+// buildRequest fills only dialog-owned fields. TID remains per request and is
+// never used as the dialog key.
+func (d *Dialog) buildRequest(req *sip.Request) error {
 	if req == nil {
-		return nil, ErrInvalidMessage
+		return ErrInvalidMessage
 	}
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.state == DialogTerminated || d.state == DialogTerminating {
-		d.mu.Unlock()
-		return nil, ErrClosed
+		return ErrClosed
 	}
 	if req.CallID() == nil {
 		callID := sip.CallIDHeader(d.id)
 		req.AppendHeader(&callID)
 	}
-	ensureTID(req)
-	if req.CSeq() == nil {
-		req.AppendHeader(&sip.CSeqHeader{SeqNo: d.nextSeq, MethodName: req.Method})
-		d.nextSeq++
+	if req.From() == nil && d.InviteRequest != nil && d.InviteRequest.From() != nil {
+		req.AppendHeader(sip.HeaderClone(d.InviteRequest.From()))
 	}
-	d.mu.Unlock()
+	if req.To() == nil {
+		if d.InviteResponse != nil && d.InviteResponse.To() != nil {
+			req.AppendHeader(sip.HeaderClone(d.InviteResponse.To()))
+		} else if d.InviteRequest != nil && d.InviteRequest.To() != nil {
+			req.AppendHeader(sip.HeaderClone(d.InviteRequest.To()))
+		}
+	}
+	if req.Recipient.Host == "" {
+		req.Recipient = d.recipient
+	}
+	if req.CSeq() == nil {
+		seq := d.nextSeq
+		if d.InviteRequest != nil && d.nextSeq == 1 && d.InviteRequest.CSeq() != nil {
+			seq = d.InviteRequest.CSeq().SeqNo
+		}
+		req.AppendHeader(&sip.CSeqHeader{SeqNo: seq, MethodName: req.Method})
+	}
+	if cseq := req.CSeq(); cseq != nil {
+		d.lastSeq = cseq.SeqNo
+		if req.Method != sip.ACK && req.Method != sip.CANCEL {
+			if cseq.SeqNo >= d.nextSeq {
+				d.nextSeq = cseq.SeqNo + 1
+			}
+		}
+	}
+	ensureTID(req)
+	return nil
+}
+
+// Do sends an in-dialog request and waits for its final response.
+func (d *Dialog) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
+	if err := d.buildRequest(req); err != nil {
+		return nil, err
+	}
 	res, err := d.ep.Do(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode >= 200 && req.Method == sip.BYE {
+	if req.Method == sip.INVITE && res.StatusCode >= 200 && res.StatusCode < 300 {
+		d.mu.Lock()
+		d.InviteResponse = res
+		d.mu.Unlock()
+		d.setState(DialogEstablished)
+	}
+	if req.Method == sip.BYE && res.StatusCode >= 200 {
 		d.setState(DialogTerminated)
 	}
 	return res, nil
+}
+
+// WriteRequest sends an in-dialog request without installing a response
+// waiter. It is used for ACK and application-defined one-way methods.
+func (d *Dialog) WriteRequest(req *sip.Request) error {
+	if err := d.buildRequest(req); err != nil {
+		return err
+	}
+	return d.ep.Write(req)
+}
+
+func (d *Dialog) Ack(ctx context.Context) error {
+	req := sip.NewRequest(sip.ACK, d.recipient)
+	if d.InviteRequest != nil && d.InviteRequest.CSeq() != nil {
+		req.AppendHeader(&sip.CSeqHeader{SeqNo: d.InviteRequest.CSeq().SeqNo, MethodName: sip.ACK})
+	}
+	if err := d.buildRequest(req); err != nil {
+		return err
+	}
+	return d.ep.WriteContext(ctx, req)
 }
 
 func (d *Dialog) Bye(ctx context.Context, recipients ...sip.Uri) (*sip.Response, error) {
@@ -136,72 +279,16 @@ func (d *Dialog) Cancel(ctx context.Context, recipient sip.Uri) (*sip.Response, 
 	return d.Do(ctx, sip.NewRequest(sip.CANCEL, recipient))
 }
 
-// ClientDialog is a dialog on a client endpoint. It can be outgoing or an
-// incoming INVITE delivered through Client.OnInvite.
-type ClientDialog struct {
-	*Dialog
-	invite *sip.Request
-}
+// InitialRequest returns the INVITE that created the dialog.
+func (d *Dialog) InitialRequest() *sip.Request { return d.InviteRequest }
 
-func (d *ClientDialog) InitialRequest() *sip.Request { return d.invite }
-
-// RespondTo accepts or rejects an incoming request delivered to this dialog.
-func (d *ClientDialog) RespondTo(req *sip.Request, status int, reason string, body []byte, headers ...sip.Header) error {
+// RespondTo sends a response for a request routed to this dialog. It is
+// primarily used by Server.OnDialog handlers; keeping it on Dialog makes the
+// returned value identical for UAC and UAS code.
+func (d *Dialog) RespondTo(req *sip.Request, status int, reason string, body []byte, headers ...sip.Header) error {
 	if req == nil {
 		return ErrInvalidMessage
 	}
-	res := sip.NewResponseFromRequest(req, status, reason, body)
-	copyTID(req, res)
-	for _, h := range headers {
-		if h != nil {
-			res.AppendHeader(h)
-		}
-	}
-	if err := d.ep.Write(res); err != nil {
-		return err
-	}
-	if status >= 200 && req.Method == sip.INVITE {
-		if status >= 300 {
-			d.setState(DialogTerminated)
-		} else {
-			d.setState(DialogEstablished)
-		}
-	}
-	return nil
-}
-
-func (d *ClientDialog) Respond(status int, reason string, body []byte, headers ...sip.Header) error {
-	return d.RespondTo(d.invite, status, reason, body, headers...)
-}
-
-// ServerDialog is a dialog accepted from an incoming INVITE.
-type ServerDialog struct {
-	*Dialog
-	invite *sip.Request
-}
-
-// InitialRequest returns the INVITE that created this dialog. The returned
-// message is the parsed sipgo message; callers should treat it as read-only.
-func (d *ServerDialog) InitialRequest() *sip.Request { return d.invite }
-
-// Respond sends a response for the original incoming request.
-func (d *ServerDialog) Respond(status int, reason string, body []byte, headers ...sip.Header) error {
-	if d.invite == nil {
-		return ErrInvalidMessage
-	}
-	return d.respondTo(d.invite, status, reason, body, headers...)
-}
-
-// RespondTo sends a response for any request routed to this dialog, such as a
-// BYE or UPDATE. It preserves that request's Call-ID and CSeq.
-func (d *ServerDialog) RespondTo(req *sip.Request, status int, reason string, body []byte, headers ...sip.Header) error {
-	if req == nil {
-		return ErrInvalidMessage
-	}
-	return d.respondTo(req, status, reason, body, headers...)
-}
-
-func (d *ServerDialog) respondTo(req *sip.Request, status int, reason string, body []byte, headers ...sip.Header) error {
 	res := sip.NewResponseFromRequest(req, status, reason, body)
 	copyTID(req, res)
 	for _, h := range headers {
@@ -213,16 +300,29 @@ func (d *ServerDialog) respondTo(req *sip.Request, status int, reason string, bo
 		return err
 	}
 	if status >= 200 {
-		if status >= 300 {
+		if req.Method == sip.INVITE {
+			d.InviteResponse = res
+			if status >= 300 {
+				d.setState(DialogTerminated)
+			} else {
+				d.setState(DialogEstablished)
+			}
+		} else if status >= 300 || req.Method == sip.BYE || req.Method == sip.CANCEL {
 			d.setState(DialogTerminated)
-		} else if req.Method == sip.BYE || req.Method == sip.CANCEL {
-			d.setState(DialogTerminated)
-		} else if req.Method == sip.INVITE {
-			d.setState(DialogEstablished)
 		}
 	}
 	return nil
 }
+
+func (d *Dialog) Respond(status int, reason string, body []byte, headers ...sip.Header) error {
+	return d.RespondTo(d.InviteRequest, status, reason, body, headers...)
+}
+
+// ClientDialog and ServerDialog remain aliases for source compatibility. New
+// code should use Dialog directly; role ownership is expressed by Client and
+// Server handles, not by separate dialog implementations.
+type ClientDialog = Dialog
+type ServerDialog = Dialog
 
 func newCallID() string {
 	var b [16]byte
@@ -237,7 +337,6 @@ func newUUID() string {
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("00000000-0000-4000-8000-%012d", nextID())
 	}
-	// UUID version 4 / variant 1, rendered in the conventional web format.
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%s-%s-%s-%s-%s",
@@ -248,6 +347,4 @@ func newUUID() string {
 
 var idCounter uint64
 
-func nextID() uint64 {
-	return atomic.AddUint64(&idCounter, 1)
-}
+func nextID() uint64 { return atomic.AddUint64(&idCounter, 1) }

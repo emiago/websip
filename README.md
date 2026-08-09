@@ -34,12 +34,17 @@ the bearer token, Origin, authorized identities, and requested destination.
 
 ## Package model
 
-The normal client path creates the WebSocket and builds SIP requests internally:
+The sipgo-shaped path creates one UA per WebSIP connection, then attaches a
+client role handle:
 
 ```go
-client, err := websip.NewClient(ctx, "wss://example.com/websip",
+ua, err := websip.DialUA(ctx, "wss://example.com/websip",
 	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
 	websip.WithBearerToken(token))
+if err != nil {
+	log.Fatal(err)
+}
+client, err := websip.NewClient(ua)
 if err != nil {
 	log.Fatal(err)
 }
@@ -51,8 +56,19 @@ dialog, _, err := client.Invite(ctx,
 	websip.WithBody("application/sdp", offer))
 ```
 
-`NewClientWithConn` and `NewEndpoint` remain available for accepted connections,
-custom transports, proxies, and tests.
+For a server connection, wrap the accepted message connection in `NewUA` and
+attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
+`OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` remain available
+for request-oriented applications. Dialogs expose `Do`, `WriteRequest`, `Ack`,
+and `Bye` for subsequent requests.
+
+`Client` is strictly the outgoing/UAC handle. It never consumes incoming
+requests or creates incoming dialogs. If one UA must both place and receive
+calls, attach both `NewClient(ua)` and `NewServer(ua)` to that UA.
+
+`DialClient`, `NewClientWithConn`, `NewServerWithConn`, and `NewEndpoint` remain
+available as convenience or low-level escape hatches for custom transports,
+proxies, and tests.
 
 ```text
 Client / Server

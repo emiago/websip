@@ -35,8 +35,8 @@ func registerTestClient(t *testing.T, c *Client, s *Server) {
 
 func TestRegisterAndReady(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
-	s := NewServer(serverConn)
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
 	s.OnRegister(func(req *sip.Request) {
 		if err := s.Respond(req, 200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
@@ -59,7 +59,7 @@ func TestRegisterAndReady(t *testing.T) {
 
 func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	s := NewServer(serverConn)
+	s := NewServerWithConn(serverConn)
 	s.OnRegister(func(req *sip.Request) {
 		if err := s.Respond(req, 200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
@@ -68,7 +68,7 @@ func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 	transport := TransportFunc(func(context.Context, string) (MessageConn, error) {
 		return clientConn, nil
 	})
-	c, err := NewClient(context.Background(), "test://endpoint",
+	c, err := dialClient(context.Background(), "test://endpoint",
 		WithTransport(transport),
 		WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	if err != nil {
@@ -84,11 +84,11 @@ func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 
 func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
-	s := NewServer(serverConn)
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
-	serverDialog := make(chan *ServerDialog, 1)
-	s.OnInvite(func(d *ServerDialog) {
+	serverDialog := make(chan *Dialog, 1)
+	s.OnDialog(func(d *Dialog) {
 		serverDialog <- d
 		if err := d.Respond(200, "OK", []byte("answer")); err != nil {
 			t.Errorf("respond: %v", err)
@@ -116,10 +116,10 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
-	s := NewServer(serverConn)
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
-	s.OnRequest(func(req *sip.Request, _ *ServerDialog) {
+	s.OnRequest(sip.INFO, func(req *sip.Request) {
 		if err := s.Respond(req, 200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
 		}
@@ -139,4 +139,64 @@ func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 		}
 	}
 	_ = c.Close()
+}
+
+func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	clientUA, err := NewUA(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(clientUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverUA, err := NewUA(serverConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(serverUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.OnRegister(func(req *sip.Request) {
+		_ = server.Respond(req, 200, "OK", nil)
+	})
+	server.OnDialog(func(d *Dialog) {
+		_ = d.Respond(200, "OK", nil)
+	})
+	ackReceived := make(chan struct{}, 1)
+	byeReceived := make(chan struct{}, 1)
+	server.OnAck(func(req *sip.Request) { ackReceived <- struct{}{} })
+	server.OnBye(func(req *sip.Request) {
+		byeReceived <- struct{}{}
+		_ = server.Respond(req, 200, "OK", nil)
+	})
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := client.Register(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := client.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ackReceived:
+	case <-ctx.Done():
+		t.Fatal("server did not receive ACK")
+	}
+	if _, err := d.Bye(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-byeReceived:
+	case <-ctx.Done():
+		t.Fatal("server did not receive BYE")
+	}
+	_ = client.Close()
 }

@@ -141,7 +141,7 @@ func (e *Endpoint) Do(ctx context.Context, req *sip.Request) (*sip.Response, err
 	}
 	e.mu.Unlock()
 
-	if err := e.write(req); err != nil {
+	if err := e.writeContext(ctx, req); err != nil {
 		e.tx.cancel(t.tid)
 		return nil, err
 	}
@@ -160,6 +160,13 @@ func (e *Endpoint) Do(ctx context.Context, req *sip.Request) (*sip.Response, err
 // Write sends a request or response without installing a pending response.
 // It is used for ACK-like messages and server responses.
 func (e *Endpoint) Write(msg sip.Message) error {
+	return e.WriteContext(context.Background(), msg)
+}
+
+// WriteContext sends a message without installing a response waiter. The
+// context is useful for one-way requests such as ACK when the caller needs a
+// bounded write.
+func (e *Endpoint) WriteContext(ctx context.Context, msg sip.Message) error {
 	if msg == nil {
 		return ErrInvalidMessage
 	}
@@ -169,16 +176,16 @@ func (e *Endpoint) Write(msg sip.Message) error {
 			return err
 		}
 	}
-	return e.write(msg)
+	return e.writeContext(ctx, msg)
 }
 
-func (e *Endpoint) write(msg sip.Message) error {
+func (e *Endpoint) writeContext(ctx context.Context, msg sip.Message) error {
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
 	if e.State() == StateClosed {
 		return ErrClosed
 	}
-	return e.conn.WriteMessage(context.Background(), []byte(msg.String()))
+	return e.conn.WriteMessage(ctx, []byte(msg.String()))
 }
 
 func (e *Endpoint) readLoop() {

@@ -20,9 +20,13 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	client, err := websip.NewClient(ctx, *url,
+	ua, err := websip.DialUA(ctx, *url,
 		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
 		websip.WithBearerToken(*token))
+	if err != nil {
+		log.Fatal(err)
+	}
+	client, err := websip.NewClient(ua)
 	if err != nil {
 		log.Fatal(err)
 	}

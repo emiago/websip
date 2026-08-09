@@ -2,47 +2,10 @@ package websip
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
 )
-
-type ClientOption func(*clientConfig)
-
-type clientConfig struct {
-	parser      *sip.Parser
-	transport   Transport
-	identity    sip.Uri
-	registrar   sip.Uri
-	bearerToken string
-	header      http.Header
-}
-
-func WithParser(parser *sip.Parser) ClientOption {
-	return func(c *clientConfig) { c.parser = parser }
-}
-
-func WithTransport(transport Transport) ClientOption {
-	return func(c *clientConfig) { c.transport = transport }
-}
-
-func WithIdentity(identity sip.Uri) ClientOption {
-	return func(c *clientConfig) { c.identity = identity }
-}
-
-func WithRegistrar(registrar sip.Uri) ClientOption {
-	return func(c *clientConfig) { c.registrar = registrar }
-}
-
-func WithBearerToken(token string) ClientOption {
-	return func(c *clientConfig) { c.bearerToken = token }
-}
-
-func WithHTTPHeader(header http.Header) ClientOption {
-	return func(c *clientConfig) { c.header = header }
-}
 
 // RequestOption customizes a request built by Client.Register or Client.Invite.
 type RequestOption func(*sip.Request)
@@ -64,37 +27,19 @@ func WithBody(contentType string, body []byte) RequestOption {
 	}
 }
 
-// Client is a WebSIP user-agent endpoint. NewClient creates its transport
-// connection; NewClientWithConn is available for accepted connections and
-// tests.
+// Client is the outgoing/UAC role handle for a shared UA. It follows sipgo's
+// UserAgent -> Client shape; it creates dialogs and sends requests but does
+// not route incoming requests. Attach a Server handle to the same UA when the
+// user agent must accept dialogs as well. Use DialClient for the convenience
+// path that also creates the WebSocket connection.
 type Client struct {
-	*Endpoint
+	*UA
 	mu         sync.Mutex
-	dialogs    map[string]*ClientDialog
-	onInvite   func(*ClientDialog)
-	onRequest  func(*sip.Request)
+	dialogs    map[string]*Dialog
 	registerMu sync.Mutex
-	identity   sip.Uri
-	registrar  sip.Uri
-	bearer     string
 }
 
-// OnInvite receives an incoming INVITE on a READY client connection.
-func (c *Client) OnInvite(handler func(*ClientDialog)) {
-	c.mu.Lock()
-	c.onInvite = handler
-	c.mu.Unlock()
-}
-
-// OnRequest receives requests that are not consumed by a dialog-specific
-// handler. The internal dispatcher remains installed.
-func (c *Client) OnRequest(handler func(*sip.Request)) {
-	c.mu.Lock()
-	c.onRequest = handler
-	c.mu.Unlock()
-}
-
-// Do sends one client request and waits for its final response. Before the
+// Do sends one request and waits for its final response. Before the
 // connection is READY, only REGISTER is permitted.
 func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
 	if req == nil {
@@ -103,46 +48,56 @@ func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error
 	if req.Method != sip.REGISTER && c.State() != StateReady {
 		return nil, ErrNotRegistered
 	}
-	return c.Endpoint.Do(ctx, req)
+	return c.UA.Do(ctx, req)
 }
 
-func NewClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
-	cfg := clientConfig{}
-	for _, option := range options {
-		option(&cfg)
+// WriteRequest sends a request that has no response transaction, such as
+// ACK. Requests are still given a TID and validated by the UA endpoint.
+func (c *Client) WriteRequest(req *sip.Request) error {
+	if req == nil {
+		return ErrInvalidMessage
 	}
-	if target == "" {
+	if req.Method != sip.REGISTER && c.State() != StateReady {
+		return ErrNotRegistered
+	}
+	return c.UA.Write(req)
+}
+
+// NewClient creates a client role handle for an existing UA.
+func NewClient(ua *UA, options ...ClientOption) (*Client, error) {
+	if ua == nil {
 		return nil, ErrInvalidMessage
 	}
-	if cfg.transport == nil {
-		cfg.transport = &WebSocketTransport{HTTPClient: nil, Header: cfg.header}
-	}
-	conn, err := cfg.transport.Dial(ctx, target)
+	ua.apply(options...)
+	return newClient(ua), nil
+}
+
+// dialClient creates a UA and client role in one call. NewClient is the
+// sipgo-shaped constructor when the UA is already available.
+func dialClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
+	ua, err := DialUA(ctx, target, options...)
 	if err != nil {
 		return nil, err
 	}
-	return newClient(conn, cfg), nil
+	return NewClient(ua)
 }
 
-// NewClientWithConn wraps an already-created connection. Servers accepting a
-// WebSocket and tests commonly use this constructor.
-func NewClientWithConn(conn MessageConn, options ...ClientOption) *Client {
-	cfg := clientConfig{}
-	for _, option := range options {
-		option(&cfg)
+// newClientWithConn wraps an already-created connection. It is convenient for
+// accepted WebSockets and tests.
+func newClientWithConn(conn MessageConn, options ...ClientOption) *Client {
+	ua, err := NewUA(conn, options...)
+	if err != nil {
+		return nil
 	}
-	return newClient(conn, cfg)
+	c, _ := NewClient(ua)
+	return c
 }
 
-func newClient(conn MessageConn, cfg clientConfig) *Client {
+func newClient(ua *UA) *Client {
 	c := &Client{
-		Endpoint:  newEndpoint(conn, cfg.parser),
-		dialogs:   make(map[string]*ClientDialog),
-		identity:  cfg.identity,
-		registrar: cfg.registrar,
-		bearer:    cfg.bearerToken,
+		UA:      ua,
+		dialogs: make(map[string]*Dialog),
 	}
-	c.Endpoint.OnRequest(c.routeRequest)
 	return c
 }
 
@@ -153,17 +108,17 @@ func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.R
 		return nil, ErrCommandInProgress
 	}
 	defer c.registerMu.Unlock()
-	if c.identity.Host == "" {
-		return nil, fmt.Errorf("%w: client identity is required", ErrInvalidMessage)
+	if err := c.requireIdentity(); err != nil {
+		return nil, err
 	}
-	recipient := c.registrar
+	recipient := c.Registrar()
 	if recipient.Host == "" {
-		recipient = c.identity
+		recipient = c.Identity()
 		recipient.User = ""
 	}
 	req := c.buildRequest(sip.REGISTER, recipient, options...)
 	c.setState(StateRegistering)
-	res, err := c.Endpoint.Do(ctx, req)
+	res, err := c.UA.Do(ctx, req)
 	if err != nil {
 		c.setState(StateConnecting)
 		return nil, err
@@ -176,14 +131,14 @@ func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.R
 	return res, nil
 }
 
-// Invite builds and sends an INVITE to to, returning a dialog after a
-// successful final response.
-func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOption) (*ClientDialog, *sip.Response, error) {
+// Invite builds and sends an INVITE, returning a dialog after a successful
+// final response.
+func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOption) (*Dialog, *sip.Response, error) {
 	if to.Host == "" {
 		return nil, nil, ErrInvalidMessage
 	}
-	if c.identity.Host == "" {
-		return nil, nil, fmt.Errorf("%w: client identity is required", ErrInvalidMessage)
+	if err := c.requireIdentity(); err != nil {
+		return nil, nil, err
 	}
 	req := c.buildRequest(sip.INVITE, to, options...)
 	callID := ensureRequestIdentity(req, "", 1)
@@ -192,8 +147,9 @@ func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOptio
 		c.mu.Unlock()
 		return nil, nil, ErrDialogExists
 	}
-	d := &ClientDialog{Dialog: newDialog(c.Endpoint, callID, DialogOutgoingPending), invite: req}
-	d.recipient = req.Recipient
+	d := newDialog(c.UA.Endpoint, callID, DialogOutgoingPending)
+	d.setInvite(req)
+	d.onEnd = func() { c.removeDialog(callID) }
 	c.dialogs[callID] = d
 	c.mu.Unlock()
 	res, err := c.Do(ctx, req)
@@ -201,6 +157,7 @@ func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOptio
 		c.removeDialog(callID)
 		return nil, nil, err
 	}
+	d.InviteResponse = res
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		d.setState(DialogEstablished)
 	} else {
@@ -217,15 +174,15 @@ func (c *Client) buildRequest(method sip.RequestMethod, recipient sip.Uri, optio
 			option(req)
 		}
 	}
+	identity := c.Identity()
 	if headerValue(req, "From") == "" {
-		req.AppendHeader(sip.NewHeader("From", sipAddress(c.identity)))
+		req.AppendHeader(sip.NewHeader("From", sipAddress(identity)))
 	}
 	if headerValue(req, "To") == "" {
-		to := recipient
-		req.AppendHeader(sip.NewHeader("To", sipAddress(to)))
+		req.AppendHeader(sip.NewHeader("To", sipAddress(recipient)))
 	}
-	if c.bearer != "" && headerValue(req, "Authorization") == "" {
-		req.AppendHeader(sip.NewHeader("Authorization", "Bearer "+c.bearer))
+	if bearer := c.BearerToken(); bearer != "" && headerValue(req, "Authorization") == "" {
+		req.AppendHeader(sip.NewHeader("Authorization", "Bearer "+bearer))
 	}
 	if req.CSeq() == nil {
 		req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: method})
@@ -241,7 +198,7 @@ func sipAddress(uri sip.Uri) string {
 	return "<" + uri.String() + ">"
 }
 
-func (c *Client) Dialog(callID string) (*ClientDialog, error) {
+func (c *Client) Dialog(callID string) (*Dialog, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d := c.dialogs[callID]
@@ -255,41 +212,6 @@ func (c *Client) removeDialog(callID string) {
 	c.mu.Lock()
 	delete(c.dialogs, callID)
 	c.mu.Unlock()
-}
-
-func (c *Client) routeRequest(req *sip.Request) {
-	if req.CallID() == nil {
-		return
-	}
-	c.mu.Lock()
-	d := c.dialogs[req.CallID().Value()]
-	h := c.onInvite
-	c.mu.Unlock()
-	if req.Method == sip.INVITE && d == nil {
-		c.mu.Lock()
-		if existing := c.dialogs[req.CallID().Value()]; existing != nil {
-			d = existing
-		} else {
-			d = &ClientDialog{Dialog: newDialog(c.Endpoint, req.CallID().Value(), DialogIncomingPending), invite: req}
-			d.recipient = req.Recipient
-			c.dialogs[req.CallID().Value()] = d
-		}
-		h = c.onInvite
-		c.mu.Unlock()
-		if h != nil {
-			go h(d)
-			return
-		}
-	}
-	if d != nil {
-		d.dispatch(req)
-	}
-	c.mu.Lock()
-	requestHandler := c.onRequest
-	c.mu.Unlock()
-	if requestHandler != nil {
-		go requestHandler(req)
-	}
 }
 
 func ensureRequestIdentity(req *sip.Request, callID string, seq uint32) string {
@@ -312,6 +234,4 @@ func ensureRequestIdentity(req *sip.Request, callID string, seq uint32) string {
 	return callID
 }
 
-func newTID() string {
-	return newUUID()
-}
+func newTID() string { return newUUID() }
