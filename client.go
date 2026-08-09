@@ -72,9 +72,9 @@ func NewClient(ua *UA, options ...ClientOption) (*Client, error) {
 	return newClient(ua), nil
 }
 
-// dialClient creates a UA and client role in one call. NewClient is the
+// DialClient creates a UA and client role in one call. NewClient is the
 // sipgo-shaped constructor when the UA is already available.
-func dialClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
+func DialClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
 	ua, err := DialUA(ctx, target, options...)
 	if err != nil {
 		return nil, err
@@ -82,9 +82,9 @@ func dialClient(ctx context.Context, target string, options ...ClientOption) (*C
 	return NewClient(ua)
 }
 
-// newClientWithConn wraps an already-created connection. It is convenient for
+// NewClientWithConn wraps an already-created connection. It is convenient for
 // accepted WebSockets and tests.
-func newClientWithConn(conn MessageConn, options ...ClientOption) *Client {
+func NewClientWithConn(conn MessageConn, options ...ClientOption) *Client {
 	ua, err := NewUA(conn, options...)
 	if err != nil {
 		return nil

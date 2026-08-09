@@ -2,6 +2,7 @@ package websip
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func registerTestClient(t *testing.T, c *Client, s *Server) {
 
 func TestRegisterAndReady(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	s.OnRegister(func(req *sip.Request) {
 		if err := s.Respond(req, 200, "OK", nil); err != nil {
@@ -68,7 +69,7 @@ func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 	transport := TransportFunc(func(context.Context, string) (MessageConn, error) {
 		return clientConn, nil
 	})
-	c, err := dialClient(context.Background(), "test://endpoint",
+	c, err := DialClient(context.Background(), "test://endpoint",
 		WithTransport(transport),
 		WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	if err != nil {
@@ -84,7 +85,7 @@ func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 
 func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 	serverDialog := make(chan *Dialog, 1)
@@ -116,7 +117,7 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 	s.OnRequest(sip.INFO, func(req *sip.Request) {
@@ -199,4 +200,22 @@ func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
 		t.Fatal("server did not receive BYE")
 	}
 	_ = client.Close()
+}
+
+func TestUnsupportedMethodsAreRejected(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
+	registerTestClient(t, c, s)
+
+	req := sip.NewRequest(sip.MESSAGE, sip.Uri{Scheme: "sip", Host: "example.com"})
+	ensureRequestIdentity(req, "unsupported", 1)
+	_, err := c.Do(context.Background(), req)
+	if !errors.Is(err, ErrUnsupportedMethod) {
+		t.Fatalf("Do(MESSAGE) error = %v, want ErrUnsupportedMethod", err)
+	}
+	if got := s.RegisteredMethods(); len(got) != 1 || got[0] != sip.REGISTER.String() {
+		t.Fatalf("registered methods = %v", got)
+	}
+	_ = c.Close()
 }

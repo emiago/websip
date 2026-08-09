@@ -278,7 +278,7 @@ be serialized inside the dialog state machine.
 - server-to-server WebSocket connections;
 - optional discovery endpoint.
 
-### Gateway-only concerns
+### Gateway-only concerns and methods outside the profile
 
 - Via and branch generation;
 - SIP retransmission and transaction timers;
@@ -287,7 +287,9 @@ be serialized inside the dialog state machine.
 - SIP Digest authentication;
 - SIP routing and Record-Route;
 - SIP forking;
-- REFER, SUBSCRIBE, NOTIFY, and presence.
+- REFER, SUBSCRIBE, NOTIFY, PUBLISH, PRACK, MESSAGE, and presence are outside
+  the WebSIP v1 method profile. A gateway may translate them on the ordinary
+  SIP side, but WebSIP endpoints do not advertise or route them.
 
 Keeping these gateway-only prevents WebSIP from growing back into full SIP.
 

@@ -137,6 +137,11 @@ The v1 method set is:
   content type.
 - OPTIONS: optional capability query.
 
+PUBLISH, PRACK, NOTIFY, SUBSCRIBE, REFER, and MESSAGE are not WebSIP v1
+methods. Endpoints MUST NOT advertise or originate them; a received request is
+rejected with `501 Not Implemented` unless an application-specific gateway
+policy handles it outside the WebSIP profile.
+
 INVITE receives optional 1xx progress and one final response. A 2xx response
 moves the dialog directly to ESTABLISHED. A 4xx, 5xx, or 6xx response ends it.
 ACK is not required in the dialog-first profile; a SIP gateway may synthesize

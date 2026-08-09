@@ -66,6 +66,10 @@ and `Bye` for subsequent requests.
 requests or creates incoming dialogs. If one UA must both place and receive
 calls, attach both `NewClient(ua)` and `NewServer(ua)` to that UA.
 
+The v1 method profile is REGISTER, INVITE, ACK, CANCEL, BYE, UPDATE, INFO, and
+OPTIONS. PUBLISH, PRACK, NOTIFY, SUBSCRIBE, REFER, and MESSAGE are intentionally
+outside WebSIP.
+
 `DialClient`, `NewClientWithConn`, `NewServerWithConn`, and `NewEndpoint` remain
 available as convenience or low-level escape hatches for custom transports,
 proxies, and tests.

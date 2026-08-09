@@ -65,6 +65,11 @@ func (s *Server) OnInvite(handler func(*Dialog)) { s.OnDialog(handler) }
 // requests are also delivered to the matching Dialog.OnRequest handler.
 func (s *Server) OnRequest(method sip.RequestMethod, handler RequestHandler) {
 	s.mu.Lock()
+	if !supportedMethod(method) {
+		delete(s.handlers, method)
+		s.mu.Unlock()
+		return
+	}
 	if handler == nil {
 		delete(s.handlers, method)
 	} else {
@@ -80,17 +85,9 @@ func (s *Server) OnInfo(handler RequestHandler)   { s.OnRequest(sip.INFO, handle
 func (s *Server) OnInviteRequest(handler RequestHandler) {
 	s.OnRequest(sip.INVITE, handler)
 }
-func (s *Server) OnMessage(handler RequestHandler)  { s.OnRequest(sip.MESSAGE, handler) }
-func (s *Server) OnNotify(handler RequestHandler)   { s.OnRequest(sip.NOTIFY, handler) }
 func (s *Server) OnOptions(handler RequestHandler)  { s.OnRequest(sip.OPTIONS, handler) }
-func (s *Server) OnPrack(handler RequestHandler)    { s.OnRequest(sip.PRACK, handler) }
-func (s *Server) OnPublish(handler RequestHandler)  { s.OnRequest(sip.PUBLISH, handler) }
-func (s *Server) OnRefer(handler RequestHandler)    { s.OnRequest(sip.REFER, handler) }
 func (s *Server) OnRegister(handler RequestHandler) { s.OnRequest(sip.REGISTER, handler) }
-func (s *Server) OnSubscribe(handler RequestHandler) {
-	s.OnRequest(sip.SUBSCRIBE, handler)
-}
-func (s *Server) OnUpdate(handler RequestHandler) { s.OnRequest(sip.UPDATE, handler) }
+func (s *Server) OnUpdate(handler RequestHandler)   { s.OnRequest(sip.UPDATE, handler) }
 
 func (s *Server) OnNoRoute(handler RequestHandler) {
 	s.mu.Lock()
@@ -227,6 +224,17 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) routeRequest(req *sip.Request) {
 	if req == nil {
+		return
+	}
+	if !supportedMethod(req.Method) {
+		s.mu.Lock()
+		noRoute := s.noRoute
+		s.mu.Unlock()
+		if noRoute != nil {
+			go noRoute(req)
+		} else {
+			go func() { _ = s.Respond(req, 501, "Not Implemented", nil) }()
+		}
 		return
 	}
 	var d *Dialog

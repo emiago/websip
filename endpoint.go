@@ -15,6 +15,7 @@ var (
 	ErrDialogExists      = errors.New("websip: dialog already exists")
 	ErrDialogNotFound    = errors.New("websip: dialog not found")
 	ErrInvalidMessage    = errors.New("websip: invalid message")
+	ErrUnsupportedMethod = errors.New("websip: unsupported method")
 	ErrCommandInProgress = errors.New("websip: command already in progress")
 )
 
@@ -252,6 +253,9 @@ func validateRequest(req *sip.Request) error {
 	if req == nil || req.CSeq() == nil {
 		return ErrInvalidMessage
 	}
+	if !supportedMethod(req.Method) {
+		return fmt.Errorf("%w: %s", ErrUnsupportedMethod, req.Method)
+	}
 	if req.CSeq().MethodName != req.Method {
 		return fmt.Errorf("%w: CSeq method %q does not match %q", ErrInvalidMessage, req.CSeq().MethodName, req.Method)
 	}
@@ -260,6 +264,19 @@ func validateRequest(req *sip.Request) error {
 		return fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
 	}
 	return nil
+}
+
+// supportedMethod is the deliberately small WebSIP v1 method profile. SIP
+// parsers may understand more methods, but WebSIP does not route or originate
+// them.
+func supportedMethod(method sip.RequestMethod) bool {
+	switch method {
+	case sip.REGISTER, sip.INVITE, sip.ACK, sip.CANCEL, sip.BYE,
+		sip.UPDATE, sip.INFO, sip.OPTIONS:
+		return true
+	default:
+		return false
+	}
 }
 
 func responseTID(res *sip.Response) (string, error) {
