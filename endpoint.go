@@ -123,8 +123,10 @@ func (e *Endpoint) OnProvisional(handler func(*sip.Response)) {
 	e.mu.Unlock()
 }
 
-// Do sends one request and waits for its final response. Matching uses the
-// request's opaque TID; Call-ID is used separately for dialog routing.
+// Do sends one request and waits for its final response. Provisional 1xx
+// responses do not complete the request and are optionally delivered through
+// OnProvisional. Matching uses the request's opaque TID; Call-ID is used
+// separately for dialog routing.
 func (e *Endpoint) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
 	ensureTID(req)
 	if err := validateRequest(req); err != nil {
@@ -220,11 +222,14 @@ func (e *Endpoint) handleResponse(res *sip.Response) {
 		return
 	}
 	if res.IsProvisional() {
+		if _, err := e.tx.provisional(res); err != nil {
+			return
+		}
 		e.mu.Lock()
 		handler := e.onProv
 		e.mu.Unlock()
 		if handler != nil {
-			handler(res)
+			go handler(res)
 		}
 		return
 	}

@@ -87,6 +87,28 @@ func (l *transactionLayer) complete(res *sip.Response) (*transaction, transactio
 	return t, transactionResult{response: res}
 }
 
+// provisional validates and locates a pending transaction without completing
+// it. This mirrors sipgo.Client.Do, which consumes and ignores 1xx responses
+// while waiting for the first final response.
+func (l *transactionLayer) provisional(res *sip.Response) (*transaction, error) {
+	tid := headerValue(res, "TID")
+	if tid == "" {
+		return nil, fmt.Errorf("%w: TID header is required", ErrInvalidMessage)
+	}
+	l.mu.Lock()
+	t := l.pending[tid]
+	if t == nil {
+		l.mu.Unlock()
+		return nil, nil
+	}
+	if res.CSeq() == nil || res.CSeq().MethodName != t.method {
+		l.mu.Unlock()
+		return nil, fmt.Errorf("%w: provisional CSeq does not match TID transaction", ErrInvalidMessage)
+	}
+	l.mu.Unlock()
+	return t, nil
+}
+
 func (l *transactionLayer) cancel(tid string) {
 	l.mu.Lock()
 	if t := l.pending[tid]; t != nil {

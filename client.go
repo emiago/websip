@@ -39,8 +39,10 @@ type Client struct {
 	registerMu sync.Mutex
 }
 
-// Do sends one request and waits for its final response. Before the
-// connection is READY, only REGISTER is permitted.
+// Do sends one request and waits for its final response. Provisional 1xx
+// responses such as 100 Trying and 180 Ringing are consumed while the request
+// remains pending; register OnProvisional when the application needs to see
+// them. Before the connection is READY, only REGISTER is permitted.
 func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
 	if req == nil {
 		return nil, ErrInvalidMessage

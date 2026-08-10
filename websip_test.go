@@ -115,6 +115,50 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	_ = c.Close()
 }
 
+func TestClientInviteWaitsThroughProvisionalResponses(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
+	registerTestClient(t, c, s)
+
+	provisional := make(chan int, 2)
+	c.OnProvisional(func(res *sip.Response) { provisional <- res.StatusCode })
+	s.OnDialog(func(d *Dialog) {
+		if err := d.Respond(100, "Trying", nil); err != nil {
+			t.Errorf("respond 100: %v", err)
+		}
+		if err := d.Respond(180, "Ringing", nil); err != nil {
+			t.Errorf("respond 180: %v", err)
+		}
+		if err := d.Respond(200, "OK", []byte("answer")); err != nil {
+			t.Errorf("respond 200: %v", err)
+		}
+	})
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	if err != nil {
+		t.Fatalf("invite = %v", err)
+	}
+	if d.State() != DialogEstablished || res.StatusCode != 200 {
+		t.Fatalf("invite final = state %s, status %d", d.State(), res.StatusCode)
+	}
+	gotProvisional := make(map[int]bool, 2)
+	for range 2 {
+		select {
+		case got := <-provisional:
+			gotProvisional[got] = true
+		case <-ctx.Done():
+			t.Fatal("missing provisional response")
+		}
+	}
+	if !gotProvisional[100] || !gotProvisional[180] {
+		t.Fatalf("provisional statuses = %v", gotProvisional)
+	}
+	_ = c.Close()
+}
+
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
 	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
