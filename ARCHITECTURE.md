@@ -34,16 +34,16 @@ The Go package follows sipgo's handle split without importing its full
 transaction or transport layers:
 
 ```text
-MessageConn / DialUA
+Transport / MessageConn
         |
-        +-- UA (one connection, parser, TID dispatcher)
+        +-- UA (pooled connections, parser, TID dispatcher)
                 +-- Client (REGISTER, INVITE, outgoing Dialog)
                 +-- Server (OnDialog, request handlers, dialog mux)
 ```
 
 `NewClient(ua)` and `NewServer(ua)` attach role handles to an existing UA.
 `DialClient` and `NewServerWithConn` are convenience constructors. The shared
-UA permits both role handles on one connection for B2BUA-style code: Client is
+UA permits both role handles on pooled connections for B2BUA-style code: Client is
 the outgoing/UAC side, while Server owns incoming request and dialog routing.
 Applications that need full control can use `UA.OnRequest`/`UA.Write` and keep
 their own dialog map.

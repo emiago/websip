@@ -2,6 +2,8 @@ package websip
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
@@ -18,6 +20,8 @@ type Server struct {
 	handlers   map[sip.RequestMethod]RequestHandler
 	noRoute    RequestHandler
 	registerMu sync.Mutex
+	listenerMu sync.Mutex
+	listener   *http.Server
 }
 
 // NewServer creates a server role handle for an existing UA, matching
@@ -32,7 +36,7 @@ func NewServer(ua *UA, options ...ServerOption) (*Server, error) {
 
 // NewServerWithConn is a convenience for accepted connections and tests.
 func NewServerWithConn(conn MessageConn, options ...ServerOption) *Server {
-	ua, err := NewUA(conn, options...)
+	ua, err := NewUAWithConn(conn, options...)
 	if err != nil {
 		return nil
 	}
@@ -116,7 +120,7 @@ func (s *Server) AcceptDialog(req *sip.Request) (*Dialog, error) {
 	if _, exists := s.dialogs[id]; exists {
 		return nil, ErrDialogExists
 	}
-	d := newDialog(s.UA.Endpoint, id, DialogIncomingPending)
+	d := newDialog(s.UA.endpointForRequest(req), id, DialogIncomingPending)
 	d.setInvite(req)
 	d.onEnd = func() { s.removeDialog(id) }
 	s.dialogs[id] = d
@@ -134,23 +138,27 @@ func (s *Server) Dialog(callID string) (*Dialog, error) {
 }
 
 // Invite originates a dialog from the server side using a fully built INVITE.
-// This is useful for a B2BUA or a service calling a registered client.
+// The destination host selects (and lazily creates) the pooled connection.
 func (s *Server) Invite(ctx context.Context, req *sip.Request) (*Dialog, *sip.Response, error) {
 	if req == nil || req.Method != sip.INVITE {
 		return nil, nil, ErrInvalidMessage
 	}
 	id := ensureRequestIdentity(req, "", 1)
+	ep, err := s.UA.endpointFor(ctx, requestTarget(req))
+	if err != nil {
+		return nil, nil, err
+	}
 	s.mu.Lock()
 	if _, exists := s.dialogs[id]; exists {
 		s.mu.Unlock()
 		return nil, nil, ErrDialogExists
 	}
-	d := newDialog(s.UA.Endpoint, id, DialogOutgoingPending)
+	d := newDialog(ep, id, DialogOutgoingPending)
 	d.setInvite(req)
 	d.onEnd = func() { s.removeDialog(id) }
 	s.dialogs[id] = d
 	s.mu.Unlock()
-	res, err := s.UA.Do(ctx, req)
+	res, err := ep.Do(ctx, req)
 	if err != nil {
 		s.removeDialog(id)
 		return nil, nil, err
@@ -183,7 +191,11 @@ func (s *Server) Respond(req *sip.Request, status int, reason string, body []byt
 			res.AppendHeader(h)
 		}
 	}
-	err := s.UA.Write(res)
+	ep := s.UA.endpointForRequest(req)
+	if ep == nil {
+		return ErrClosed
+	}
+	err := ep.Write(res)
 	if err == nil && req.CallID() != nil {
 		s.mu.Lock()
 		d := s.dialogs[req.CallID().Value()]
@@ -199,9 +211,9 @@ func (s *Server) Respond(req *sip.Request, status int, reason string, body []byt
 	}
 	if err == nil && req.Method == sip.REGISTER {
 		if status >= 200 && status < 300 {
-			s.setState(StateReady)
+			ep.setState(StateReady)
 		} else {
-			s.setState(StateConnecting)
+			ep.setState(StateConnecting)
 		}
 	}
 	return err
@@ -211,13 +223,75 @@ func (s *Server) WriteResponse(res *sip.Response) error {
 	return s.UA.Write(res)
 }
 
+// ListenAndServe starts a plain HTTP WebSocket listener at /websip and adds
+// each accepted connection to this Server's UA. It is an optional convenience
+// for standalone servers; a Server can also be used only as an outgoing handle
+// on a UA that has a client transport.
+func (s *Server) ListenAndServe(addr string) error {
+	if s == nil || s.UA == nil || addr == "" {
+		return ErrInvalidMessage
+	}
+	hs := &http.Server{Addr: addr, Handler: http.HandlerFunc(s.serveHTTP)}
+	s.listenerMu.Lock()
+	if s.listener != nil {
+		s.listenerMu.Unlock()
+		return errors.New("websip: server listener already running")
+	}
+	s.listener = hs
+	s.listenerMu.Unlock()
+	err := hs.ListenAndServe()
+	s.listenerMu.Lock()
+	if s.listener == hs {
+		s.listener = nil
+	}
+	s.listenerMu.Unlock()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, err := AcceptWebSocket(w, r)
+	if err != nil {
+		return
+	}
+	ep := s.UA.addAcceptedConn(conn)
+	if ep == nil {
+		_ = conn.Close()
+		return
+	}
+	select {
+	case <-r.Context().Done():
+		_ = ep.Close()
+	case <-ep.done:
+	}
+}
+
+// Close stops an optional listener, all endpoints, and the UA transport pool.
+func (s *Server) Close() error {
+	s.listenerMu.Lock()
+	hs := s.listener
+	s.listenerMu.Unlock()
+	var first error
+	if hs != nil {
+		if err := hs.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			first = err
+		}
+	}
+	if err := s.UA.Close(); err != nil && first == nil {
+		first = err
+	}
+	return first
+}
+
 // Serve waits until ctx is cancelled or the connection closes.
 func (s *Server) Serve(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		_ = s.Close()
 		return ctx.Err()
-	case <-s.done:
+	case <-s.UA.done:
 		return nil
 	}
 }
@@ -254,7 +328,7 @@ func (s *Server) routeRequest(req *sip.Request) {
 		dialogHandler = s.onDialog
 		// Inline the allocation here so only dialog-creating INVITEs pay the
 		// dialog cost; ordinary ACK/BYE/etc. remain request-only.
-		d = newDialog(s.UA.Endpoint, callID, DialogIncomingPending)
+		d = newDialog(s.UA.endpointForRequest(req), callID, DialogIncomingPending)
 		d.setInvite(req)
 		d.onEnd = func() { s.removeDialog(callID) }
 		s.dialogs[callID] = d
@@ -265,7 +339,9 @@ func (s *Server) routeRequest(req *sip.Request) {
 	s.mu.Unlock()
 
 	if req.Method == sip.REGISTER {
-		s.setState(StateRegistering)
+		if ep := s.UA.endpointForRequest(req); ep != nil {
+			ep.setState(StateRegistering)
+		}
 		if !s.registerMu.TryLock() {
 			return
 		}

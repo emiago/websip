@@ -24,7 +24,7 @@ go run ./examples/server
 Terminal 2:
 
 ```sh
-go run ./examples/client -url ws://localhost:8080/websip -token demo-token
+go run ./examples/client -host localhost:8080 -token demo-token
 ```
 
 The complete programs are [examples/server/main.go](examples/server/main.go)
@@ -34,11 +34,12 @@ the bearer token, Origin, authorized identities, and requested destination.
 
 ## Package model
 
-The sipgo-shaped path creates one UA per WebSIP connection, then attaches a
-client role handle:
+The sipgo-shaped path creates one UA with a pooled transport, then attaches a
+client role handle. The client opens one connection per destination host when
+the first request needs it and keeps it until `ua.Close()`:
 
 ```go
-ua, err := websip.DialUA(ctx, "wss://example.com/websip",
+ua, err := websip.NewUA(websip.NewWebSocketTransport(),
 	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 if err != nil {
 	log.Fatal(err)
@@ -73,7 +74,12 @@ httpServer := &http.Server{Addr: ":8080", Handler: mux}
 log.Fatal(httpServer.ListenAndServe())
 ```
 
-For an already accepted custom message connection, wrap it in `NewUA` and
+For a minimal standalone endpoint, `server.ListenAndServe(":8080")` accepts
+connections into that same server handle. This is optional: the handle can be
+used first for outbound REGISTER/INVITE and later started as a listener. The
+equivalent per-connection convenience is `handler.ListenAndServe(":8080")`.
+
+For an already accepted custom message connection, wrap it in `NewUAWithConn` and
 attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
 `OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` remain available
 for request-oriented applications. Dialogs expose `Do`, `WriteRequest`, `Ack`,
@@ -87,9 +93,10 @@ The v1 method profile is REGISTER, INVITE, ACK, CANCEL, BYE, UPDATE, INFO, and
 OPTIONS. PUBLISH, PRACK, NOTIFY, SUBSCRIBE, REFER, and MESSAGE are intentionally
 outside WebSIP.
 
-`DialClient`, `NewClientWithConn`, `NewServerWithConn`, and `NewEndpoint` remain
-available as convenience or low-level escape hatches for custom transports,
-proxies, and tests.
+`DialClient` is retained as a compatibility convenience; new code should create
+the UA and transport explicitly. `NewClientWithConn`, `NewServerWithConn`, and
+`NewEndpoint` remain available as low-level escape hatches for custom
+transports, proxies, and tests.
 
 ```text
 Client / Server

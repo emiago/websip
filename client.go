@@ -2,6 +2,7 @@ package websip
 
 import (
 	"context"
+	"strconv"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
@@ -46,6 +47,7 @@ type Client struct {
 	*UA
 	mu         sync.Mutex
 	dialogs    map[string]*Dialog
+	ready      map[string]bool
 	registerMu sync.Mutex
 }
 
@@ -62,10 +64,18 @@ func (c *Client) Do(ctx context.Context, req *sip.Request, options ...RequestOpt
 			option(req)
 		}
 	}
-	if req.Method != sip.REGISTER && c.State() != StateReady {
+	target := requestTarget(req)
+	if target == "" {
+		return nil, ErrInvalidMessage
+	}
+	if req.Method != sip.REGISTER && !c.isReady(target) {
 		return nil, ErrNotRegistered
 	}
-	return c.UA.Do(ctx, req)
+	ep, err := c.endpointFor(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return ep.Do(ctx, req)
 }
 
 // WriteRequest sends a request that has no response transaction, such as
@@ -79,10 +89,18 @@ func (c *Client) WriteRequest(req *sip.Request, options ...RequestOption) error 
 			option(req)
 		}
 	}
-	if req.Method != sip.REGISTER && c.State() != StateReady {
+	target := requestTarget(req)
+	if target == "" {
+		return ErrInvalidMessage
+	}
+	if req.Method != sip.REGISTER && !c.isReady(target) {
 		return ErrNotRegistered
 	}
-	return c.UA.Write(req)
+	ep, err := c.endpointFor(context.Background(), target)
+	if err != nil {
+		return err
+	}
+	return ep.Write(req)
 }
 
 // NewClient creates a client role handle for an existing UA.
@@ -97,17 +115,25 @@ func NewClient(ua *UA, options ...ClientOption) (*Client, error) {
 // DialClient creates a UA and client role in one call. NewClient is the
 // sipgo-shaped constructor when the UA is already available.
 func DialClient(ctx context.Context, target string, options ...ClientOption) (*Client, error) {
-	ua, err := DialUA(ctx, target, options...)
+	ua, err := NewUA(nil, options...)
 	if err != nil {
 		return nil, err
 	}
-	return NewClient(ua)
+	c, err := NewClient(ua)
+	if err != nil {
+		return nil, err
+	}
+	// target is retained for source compatibility. The client now dials when a
+	// request identifies its destination, allowing one UA to reach many hosts.
+	_ = ctx
+	_ = target
+	return c, nil
 }
 
 // NewClientWithConn wraps an already-created connection. It is convenient for
 // accepted WebSockets and tests.
 func NewClientWithConn(conn MessageConn, options ...ClientOption) *Client {
-	ua, err := NewUA(conn, options...)
+	ua, err := NewUAWithConn(conn, options...)
 	if err != nil {
 		return nil
 	}
@@ -119,12 +145,13 @@ func newClient(ua *UA) *Client {
 	c := &Client{
 		UA:      ua,
 		dialogs: make(map[string]*Dialog),
+		ready:   make(map[string]bool),
 	}
 	return c
 }
 
-// Register sends the one connection-scoped REGISTER request. A successful
-// final response transitions the connection to READY.
+// Register sends a REGISTER on the destination host. Each host has an
+// independent pooled connection and registration state.
 func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.Response, error) {
 	if !c.registerMu.TryLock() {
 		return nil, ErrCommandInProgress
@@ -139,16 +166,27 @@ func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.R
 		recipient.User = ""
 	}
 	req := c.buildRequest(sip.REGISTER, recipient, options...)
-	c.setState(StateRegistering)
-	res, err := c.UA.Do(ctx, req)
+	target := requestTarget(req)
+	ep, err := c.endpointFor(ctx, target)
 	if err != nil {
-		c.setState(StateConnecting)
+		return nil, err
+	}
+	ep.setState(StateRegistering)
+	res, err := ep.Do(ctx, req)
+	if err != nil {
+		ep.setState(StateConnecting)
 		return nil, err
 	}
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		c.setState(StateReady)
+		ep.setState(StateReady)
+		c.mu.Lock()
+		c.ready[target] = true
+		c.mu.Unlock()
 	} else {
-		c.setState(StateConnecting)
+		ep.setState(StateConnecting)
+		c.mu.Lock()
+		c.ready[target] = false
+		c.mu.Unlock()
 	}
 	return res, nil
 }
@@ -163,13 +201,18 @@ func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOptio
 		return nil, nil, err
 	}
 	req := c.buildRequest(sip.INVITE, to, options...)
+	target := requestTarget(req)
+	ep, err := c.endpointFor(ctx, target)
+	if err != nil {
+		return nil, nil, err
+	}
 	callID := ensureRequestIdentity(req, "", 1)
 	c.mu.Lock()
 	if _, exists := c.dialogs[callID]; exists {
 		c.mu.Unlock()
 		return nil, nil, ErrDialogExists
 	}
-	d := newDialog(c.UA.Endpoint, callID, DialogOutgoingPending)
+	d := newDialog(ep, callID, DialogOutgoingPending)
 	d.setInvite(req)
 	d.onEnd = func() { c.removeDialog(callID) }
 	c.dialogs[callID] = d
@@ -254,3 +297,20 @@ func ensureRequestIdentity(req *sip.Request, callID string, seq uint32) string {
 }
 
 func newTID() string { return newUUID() }
+
+func requestTarget(req *sip.Request) string {
+	if req == nil {
+		return ""
+	}
+	target := req.Recipient.Host
+	if req.Recipient.Port != 0 {
+		target += ":" + strconv.Itoa(req.Recipient.Port)
+	}
+	return target
+}
+
+func (c *Client) isReady(target string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ready[target]
+}

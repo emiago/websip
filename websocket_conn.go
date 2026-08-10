@@ -2,7 +2,10 @@ package websip
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 
 	"nhooyr.io/websocket"
 )
@@ -19,17 +22,81 @@ type WebSocketConn struct{ conn *websocket.Conn }
 type WebSocketTransport struct {
 	HTTPClient *http.Client
 	Header     http.Header
+	// Scheme controls host targets ("ws" by default; use "wss" for TLS).
+	Scheme string
+
+	mu     sync.Mutex
+	conns  map[string]MessageConn
+	closed bool
 }
 
 func NewWebSocketTransport() *WebSocketTransport { return &WebSocketTransport{} }
 
 func (t *WebSocketTransport) Dial(ctx context.Context, target string) (MessageConn, error) {
-	conn, _, err := DialWebSocketWithHTTPClient(ctx, target, t.Header, t.HTTPClient)
+	key := target
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if t.conns == nil {
+		t.conns = make(map[string]MessageConn)
+	}
+	if conn := t.conns[key]; conn != nil {
+		t.mu.Unlock()
+		return conn, nil
+	}
+	// Keep the lock during dialing so concurrent requests for one destination
+	// cannot create duplicate WebSockets.
+	url := websocketTarget(target, t.Scheme)
+	conn, _, err := DialWebSocketWithHTTPClient(ctx, url, t.Header, t.HTTPClient)
 	if err != nil {
+		t.mu.Unlock()
 		return nil, err
 	}
+	t.conns[key] = conn
+	t.mu.Unlock()
 	return conn, nil
 }
+
+func websocketTarget(target, scheme string) string {
+	if strings.HasPrefix(target, "ws://") || strings.HasPrefix(target, "wss://") {
+		return target
+	}
+	if target == "" {
+		return target
+	}
+	if scheme == "" {
+		scheme = "ws"
+	}
+	return fmt.Sprintf("%s://%s/websip", scheme, target)
+}
+
+// Close closes every pooled connection. Connections remain open until this is
+// called, even when no dialogs are active.
+func (t *WebSocketTransport) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	conns := make([]MessageConn, 0, len(t.conns))
+	for key, conn := range t.conns {
+		conns = append(conns, conn)
+		delete(t.conns, key)
+	}
+	t.mu.Unlock()
+	var first error
+	for _, conn := range conns {
+		if err := conn.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (*WebSocketTransport) pooledTransport() {}
 
 func NewWebSocketConn(conn *websocket.Conn) *WebSocketConn {
 	return &WebSocketConn{conn: conn}

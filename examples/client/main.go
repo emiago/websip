@@ -14,14 +14,14 @@ import (
 )
 
 func main() {
-	url := flag.String("url", "ws://localhost:8080/websip", "WebSIP WebSocket endpoint")
+	host := flag.String("host", "localhost:8080", "WebSIP server host and port")
 	token := flag.String("token", "demo-token", "demo bearer token")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ua, err := websip.DialUA(ctx, *url,
-		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	ua, err := websip.NewUA(websip.NewWebSocketTransport(),
+		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: *host}))
 	if err != nil {
 		log.Fatal(err)
 	}
