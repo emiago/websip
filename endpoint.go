@@ -19,8 +19,9 @@ var (
 	ErrCommandInProgress = errors.New("websip: command already in progress")
 )
 
-// MessageConn is the only transport dependency of WebSIP. ReadMessage and
-// WriteMessage each operate on one complete WebSocket-style message.
+// MessageConn is one established message-oriented connection supplied by a
+// Dialer. ReadMessage and WriteMessage each operate on one complete
+// WebSocket-style message.
 type MessageConn interface {
 	ReadMessage(context.Context) ([]byte, error)
 	WriteMessage(context.Context, []byte) error
@@ -55,9 +56,9 @@ func (s ConnectionState) String() string {
 	}
 }
 
-// Endpoint contains the transport, parser, and small WebSIP transaction
-// dispatcher shared by Client and Server. It is intentionally not an RFC 3261
-// transaction layer.
+// Endpoint is the SIP protocol endpoint over one MessageConn. It owns parsing,
+// request dispatch, and the small WebSIP transaction mux; it is not a network
+// dialer or an RFC 3261 transaction layer.
 type Endpoint struct {
 	conn   MessageConn
 	parser *sip.Parser

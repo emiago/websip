@@ -35,12 +35,12 @@ Origin, authorized identities, and requested destination.
 
 ## Package model
 
-The sipgo-shaped path creates one UA with a pooled transport, then attaches a
-client role handle. The client opens one connection per destination host when
+The sipgo-shaped path creates one UA with a pooled dialer, then attaches a
+client role handle. The dialer opens one connection per destination host when
 the first request needs it and keeps it until `ua.Close()`:
 
 ```go
-ua, err := websip.NewUA(websip.NewWebSocketTransport(),
+ua, err := websip.NewUA(websip.NewWebSocketDialer(),
 	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 if err != nil {
 	log.Fatal(err)
@@ -84,7 +84,7 @@ httpServer := &http.Server{Addr: ":8080", Handler: mux}
 log.Fatal(httpServer.ListenAndServe())
 ```
 
-For an already accepted custom message connection, wrap it in `NewUAWithConn` and
+For an already accepted custom message connection, pass it to `NewUA` and
 attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
 `OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` receive a
 `*Transaction`; inspect `tx.Request` and respond with `tx.Respond`. Dialogs
@@ -103,7 +103,7 @@ OPTIONS. PUBLISH, PRACK, NOTIFY, SUBSCRIBE, REFER, and MESSAGE are intentionally
 outside WebSIP.
 
 `DialClient` is retained as a compatibility convenience; new code should create
-the UA and transport explicitly. `NewClientWithConn`, `NewServerWithConn`, and
+the UA and dialer explicitly. `NewClientWithConn`, `NewServerWithConn`, and
 `NewEndpoint` remain available as low-level escape hatches for custom
 transports, proxies, and tests.
 

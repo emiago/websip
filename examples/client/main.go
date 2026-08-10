@@ -9,8 +9,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/emiago/sipgo/sip"
 	"websip"
+
+	"github.com/emiago/sipgo/sip"
 )
 
 func main() {
@@ -20,7 +21,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ua, err := websip.NewUA(websip.NewWebSocketTransport(),
+	ua, err := websip.NewUA(websip.NewWebSocketDialer(),
 		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: *host}))
 	if err != nil {
 		log.Fatal(err)

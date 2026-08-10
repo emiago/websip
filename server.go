@@ -73,7 +73,7 @@ func NewServer(ua *UA, options ...ServerOption) (*Server, error) {
 
 // NewServerWithConn is a convenience for accepted connections and tests.
 func NewServerWithConn(conn MessageConn, options ...ServerOption) *Server {
-	ua, err := NewUAWithConn(conn, options...)
+	ua, err := newUAWithConn(conn, options...)
 	if err != nil {
 		return nil
 	}

@@ -9,14 +9,14 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// UA is the shared user-agent handle. It owns a transport and lazily creates
-// one endpoint per destination. Client and Server are lightweight role
+// UA is the shared user-agent handle. It owns a Dialer and lazily creates one
+// SIP Endpoint per destination. Client and Server are lightweight role
 // handles built on top of the same UA, matching sipgo's shape.
 type UA struct {
 	*Endpoint
 
 	mu          sync.RWMutex
-	transport   Transport
+	dialer      Dialer
 	parser      *sip.Parser
 	endpoints   map[string]*Endpoint
 	owned       map[*Endpoint]bool
@@ -37,7 +37,7 @@ type requestRouter interface {
 
 type uaConfig struct {
 	parser    *sip.Parser
-	transport Transport
+	dialer    Dialer
 	identity  sip.Uri
 	registrar sip.Uri
 	header    http.Header
@@ -49,7 +49,7 @@ type UAOption func(*uaConfig)
 
 // RequestHandler receives an incoming request transaction on a Server handle.
 // Responses are written through tx.Respond, which is already bound to the
-// connection selected by the transport demultiplexer.
+// connection selected by the endpoint's transaction demultiplexer.
 type RequestHandler func(*Transaction)
 
 // ClientOption and ServerOption are aliases for UAOption, as the connection,
@@ -61,8 +61,14 @@ func WithParser(parser *sip.Parser) UAOption {
 	return func(c *uaConfig) { c.parser = parser }
 }
 
-func WithTransport(transport Transport) UAOption {
-	return func(c *uaConfig) { c.transport = transport }
+func WithDialer(dialer Dialer) UAOption {
+	return func(c *uaConfig) { c.dialer = dialer }
+}
+
+// WithTransport is retained as a compatibility option. New code should use
+// WithDialer.
+func WithTransport(dialer Dialer) UAOption {
+	return WithDialer(dialer)
 }
 
 func WithIdentity(identity sip.Uri) UAOption {
@@ -81,10 +87,10 @@ func WithHTTPHeader(header http.Header) UAOption {
 // through a server-specific option.
 func ServerWithParser(parser *sip.Parser) ServerOption { return WithParser(parser) }
 
-// NewUA creates a UA backed by a transport. Pass nil to use the default pooled
-// WebSocket transport. For an accepted connection, use NewUAWithConn.
+// NewUA creates a UA backed by a Dialer. Pass nil to use the default pooled
+// WebSocketDialer. An already-established MessageConn can be passed directly.
 // The source parameter also accepts MessageConn for compatibility with older
-// callers; new code should use NewUA(transport, ...).
+// callers; new code should use NewUA(dialer, ...).
 func NewUA(source interface{}, options ...UAOption) (*UA, error) {
 	cfg := uaConfig{}
 	for _, option := range options {
@@ -92,55 +98,38 @@ func NewUA(source interface{}, options ...UAOption) (*UA, error) {
 			option(&cfg)
 		}
 	}
-	var transport Transport
+	var dialer Dialer
 	var conn MessageConn
 	switch v := source.(type) {
 	case nil:
-	case Transport:
-		transport = v
+	case Dialer:
+		dialer = v
 	case MessageConn:
 		conn = v
 	default:
 		return nil, ErrInvalidMessage
 	}
-	if transport == nil {
-		transport = cfg.transport
+	if dialer == nil {
+		dialer = cfg.dialer
 	}
-	if conn == nil && transport == nil {
-		transport = &WebSocketTransport{Header: cfg.header}
+	if conn == nil && dialer == nil {
+		dialer = &WebSocketDialer{Header: cfg.header}
 	}
-	return newUA(conn, transport, cfg), nil
+	return newUA(conn, dialer, cfg), nil
 }
 
-// NewUAWithConn wraps an already-established connection, normally accepted by
+// newUAWithConn wraps an already-established connection, normally accepted by
 // an HTTP WebSocket handler. It is also useful for in-memory tests.
-func NewUAWithConn(conn MessageConn, options ...UAOption) (*UA, error) {
+func newUAWithConn(conn MessageConn, options ...UAOption) (*UA, error) {
 	if conn == nil {
 		return nil, ErrInvalidMessage
 	}
 	return NewUA(conn, options...)
 }
 
-// DialUA is deprecated. Connections are now created lazily by Client through
-// the UA transport; use NewUA followed by NewClient instead.
-func DialUA(ctx context.Context, target string, options ...UAOption) (*UA, error) {
-	ua, err := NewUA(nil, options...)
-	if err != nil {
-		return nil, err
-	}
-	if target == "" {
-		return nil, ErrInvalidMessage
-	}
-	if _, err = ua.endpointFor(ctx, target); err != nil {
-		_ = ua.Close()
-		return nil, err
-	}
-	return ua, nil
-}
-
-func newUA(conn MessageConn, transport Transport, cfg uaConfig) *UA {
+func newUA(conn MessageConn, dialer Dialer, cfg uaConfig) *UA {
 	u := &UA{
-		transport: transport,
+		dialer:    dialer,
 		parser:    cfg.parser,
 		endpoints: make(map[string]*Endpoint),
 		owned:     make(map[*Endpoint]bool),
@@ -187,7 +176,7 @@ func (u *UA) endpointFor(ctx context.Context, target string) (*Endpoint, error) 
 		u.mu.Unlock()
 		return ep, nil
 	}
-	if u.transport == nil {
+	if u.dialer == nil {
 		// An accepted connection is destination-independent.
 		ep := u.endpoints[""]
 		u.mu.Unlock()
@@ -196,7 +185,7 @@ func (u *UA) endpointFor(ctx context.Context, target string) (*Endpoint, error) 
 		}
 		return ep, nil
 	}
-	conn, err := u.transport.Dial(ctx, target)
+	conn, err := u.dialer.Dial(ctx, target)
 	if err != nil {
 		u.mu.Unlock()
 		return nil, err
@@ -314,7 +303,7 @@ func (u *UA) Write(msg sip.Message) error {
 	return ep.Write(msg)
 }
 
-// Close stops all endpoints and closes the transport pool.
+// Close stops all SIP endpoints and closes the Dialer pool.
 func (u *UA) Close() error {
 	var first error
 	u.close.Do(func() {
@@ -325,9 +314,9 @@ func (u *UA) Close() error {
 		for _, ep := range u.endpoints {
 			endpoints = append(endpoints, ep)
 		}
-		transport := u.transport
+		dialer := u.dialer
 		u.mu.Unlock()
-		_, pooled := transport.(interface{ pooledTransport() })
+		_, pooled := dialer.(interface{ pooledDialer() })
 		u.mu.RLock()
 		owned := make(map[*Endpoint]bool, len(u.owned))
 		for ep, value := range u.owned {
@@ -345,7 +334,7 @@ func (u *UA) Close() error {
 				first = err
 			}
 		}
-		if closer, ok := transport.(TransportCloser); ok {
+		if closer, ok := dialer.(DialerCloser); ok {
 			if err := closer.Close(); err != nil && first == nil {
 				first = err
 			}

@@ -17,9 +17,9 @@ const WebSocketSubprotocol = "websip.v1"
 // message maps to exactly one WebSIP message.
 type WebSocketConn struct{ conn *websocket.Conn }
 
-// WebSocketTransport is the default client transport. It supports both
-// ws:// and wss:// targets.
-type WebSocketTransport struct {
+// WebSocketDialer is the default client dialer. It supports both ws:// and
+// wss:// targets and keeps one connection per target.
+type WebSocketDialer struct {
 	HTTPClient *http.Client
 	Header     http.Header
 	// Scheme controls host targets ("ws" by default; use "wss" for TLS).
@@ -30,9 +30,9 @@ type WebSocketTransport struct {
 	closed bool
 }
 
-func NewWebSocketTransport() *WebSocketTransport { return &WebSocketTransport{} }
+func NewWebSocketDialer() *WebSocketDialer { return &WebSocketDialer{} }
 
-func (t *WebSocketTransport) Dial(ctx context.Context, target string) (MessageConn, error) {
+func (t *WebSocketDialer) Dial(ctx context.Context, target string) (MessageConn, error) {
 	key := target
 	t.mu.Lock()
 	if t.closed {
@@ -74,7 +74,7 @@ func websocketTarget(target, scheme string) string {
 
 // Close closes every pooled connection. Connections remain open until this is
 // called, even when no dialogs are active.
-func (t *WebSocketTransport) Close() error {
+func (t *WebSocketDialer) Close() error {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -96,7 +96,14 @@ func (t *WebSocketTransport) Close() error {
 	return first
 }
 
-func (*WebSocketTransport) pooledTransport() {}
+func (*WebSocketDialer) pooledDialer() {}
+
+// WebSocketTransport is retained as a compatibility alias. New code should
+// use WebSocketDialer.
+type WebSocketTransport = WebSocketDialer
+
+// NewWebSocketTransport is retained as a compatibility constructor.
+func NewWebSocketTransport() *WebSocketDialer { return NewWebSocketDialer() }
 
 func NewWebSocketConn(conn *websocket.Conn) *WebSocketConn {
 	return &WebSocketConn{conn: conn}

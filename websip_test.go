@@ -36,7 +36,7 @@ func registerTestClient(t *testing.T, c *Client, s *Server) {
 
 func TestRegisterAndReady(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	s.OnRegister(func(tx *RegisterTransaction) {
 		if err := tx.Respond(200, "OK", nil); err != nil {
@@ -90,7 +90,7 @@ func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 
 func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 	serverDialog := make(chan *Dialog, 1)
@@ -122,7 +122,7 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 
 func TestClientInviteWaitsThroughProvisionalResponses(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 
@@ -166,7 +166,7 @@ func TestClientInviteWaitsThroughProvisionalResponses(t *testing.T) {
 
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 	s.OnRequest(sip.INFO, func(tx *Transaction) {
@@ -253,7 +253,7 @@ func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
 
 func TestUnsupportedMethodsAreRejected(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
-	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
 
