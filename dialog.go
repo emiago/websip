@@ -221,7 +221,15 @@ func (d *Dialog) buildRequest(req *sip.Request) error {
 }
 
 // Do sends an in-dialog request and waits for its final response.
-func (d *Dialog) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
+func (d *Dialog) Do(ctx context.Context, req *sip.Request, options ...RequestOption) (*sip.Response, error) {
+	if req == nil {
+		return nil, ErrInvalidMessage
+	}
+	for _, option := range options {
+		if option != nil {
+			option(req)
+		}
+	}
 	if err := d.buildRequest(req); err != nil {
 		return nil, err
 	}
@@ -243,7 +251,15 @@ func (d *Dialog) Do(ctx context.Context, req *sip.Request) (*sip.Response, error
 
 // WriteRequest sends an in-dialog request without installing a response
 // waiter. It is used for ACK and application-defined one-way methods.
-func (d *Dialog) WriteRequest(req *sip.Request) error {
+func (d *Dialog) WriteRequest(req *sip.Request, options ...RequestOption) error {
+	if req == nil {
+		return ErrInvalidMessage
+	}
+	for _, option := range options {
+		if option != nil {
+			option(req)
+		}
+	}
 	if err := d.buildRequest(req); err != nil {
 		return err
 	}

@@ -21,8 +21,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ua, err := websip.DialUA(ctx, *url,
-		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
-		websip.WithBearerToken(*token))
+		websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -31,12 +30,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	if _, err := client.Register(ctx); err != nil {
+	if _, err := client.Register(ctx, websip.WithBearerToken(*token)); err != nil {
 		log.Fatal(err)
 	}
 
 	dialog, response, err := client.Invite(ctx,
 		sip.Uri{Scheme: "sip", User: "demo", Host: "example.com"},
+		websip.WithBearerToken(*token),
 		websip.WithBody("application/sdp", []byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n")))
 	if err != nil {
 		log.Fatal(err)

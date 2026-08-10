@@ -27,6 +27,16 @@ func WithBody(contentType string, body []byte) RequestOption {
 	}
 }
 
+// WithBearerToken adds an OAuth bearer credential to this request only. The
+// token is deliberately not stored on UA or Client state.
+func WithBearerToken(token string) RequestOption {
+	return func(req *sip.Request) {
+		if token != "" && headerValue(req, "Authorization") == "" {
+			req.AppendHeader(sip.NewHeader("Authorization", "Bearer "+token))
+		}
+	}
+}
+
 // Client is the outgoing/UAC role handle for a shared UA. It follows sipgo's
 // UserAgent -> Client shape; it creates dialogs and sends requests but does
 // not route incoming requests. Attach a Server handle to the same UA when the
@@ -43,9 +53,14 @@ type Client struct {
 // responses such as 100 Trying and 180 Ringing are consumed while the request
 // remains pending; register OnProvisional when the application needs to see
 // them. Before the connection is READY, only REGISTER is permitted.
-func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error) {
+func (c *Client) Do(ctx context.Context, req *sip.Request, options ...RequestOption) (*sip.Response, error) {
 	if req == nil {
 		return nil, ErrInvalidMessage
+	}
+	for _, option := range options {
+		if option != nil {
+			option(req)
+		}
 	}
 	if req.Method != sip.REGISTER && c.State() != StateReady {
 		return nil, ErrNotRegistered
@@ -55,9 +70,14 @@ func (c *Client) Do(ctx context.Context, req *sip.Request) (*sip.Response, error
 
 // WriteRequest sends a request that has no response transaction, such as
 // ACK. Requests are still given a TID and validated by the UA endpoint.
-func (c *Client) WriteRequest(req *sip.Request) error {
+func (c *Client) WriteRequest(req *sip.Request, options ...RequestOption) error {
 	if req == nil {
 		return ErrInvalidMessage
+	}
+	for _, option := range options {
+		if option != nil {
+			option(req)
+		}
 	}
 	if req.Method != sip.REGISTER && c.State() != StateReady {
 		return ErrNotRegistered
@@ -182,9 +202,6 @@ func (c *Client) buildRequest(method sip.RequestMethod, recipient sip.Uri, optio
 	}
 	if headerValue(req, "To") == "" {
 		req.AppendHeader(sip.NewHeader("To", sipAddress(recipient)))
-	}
-	if bearer := c.BearerToken(); bearer != "" && headerValue(req, "Authorization") == "" {
-		req.AppendHeader(sip.NewHeader("Authorization", "Bearer "+bearer))
 	}
 	if req.CSeq() == nil {
 		req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: method})

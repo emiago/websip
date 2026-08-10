@@ -11,7 +11,7 @@ The package includes a small adapter for `nhooyr.io/websocket`, while the
 ## Run a real two-process example
 
 The example starts a plain WebSocket WebSIP server in one terminal and a client in another.
-It demonstrates REGISTER, OAuth-style bearer transport, INVITE with an SDP-like
+It demonstrates REGISTER, OAuth-style bearer request authentication, INVITE with an SDP-like
 body, a 200 response, and BYE. It is a signaling example; a browser WebRTC
 client would replace the sample SDP with `RTCPeerConnection` offer/answer data.
 
@@ -39,8 +39,7 @@ client role handle:
 
 ```go
 ua, err := websip.DialUA(ctx, "wss://example.com/websip",
-	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}),
-	websip.WithBearerToken(token))
+	websip.WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 if err != nil {
 	log.Fatal(err)
 }
@@ -48,15 +47,33 @@ client, err := websip.NewClient(ua)
 if err != nil {
 	log.Fatal(err)
 }
-if _, err := client.Register(ctx); err != nil {
+if _, err := client.Register(ctx, websip.WithBearerToken(token)); err != nil {
 	log.Fatal(err)
 }
 dialog, _, err := client.Invite(ctx,
 	sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"},
+	websip.WithBearerToken(token),
 	websip.WithBody("application/sdp", offer))
 ```
 
-For a server connection, wrap the accepted message connection in `NewUA` and
+For an HTTP WebSocket endpoint, mount `NewServerHandler` on an `http.ServeMux`.
+The handler upgrades each request and creates one `UA` and `Server` per WebSIP
+connection; the standard `http.Server` remains responsible for listening, TLS,
+timeouts, and shutdown:
+
+```go
+handler := websip.NewServerHandler(func(server *websip.Server, r *http.Request) {
+	server.OnRegister(handleRegister(server))
+	server.OnDialog(handleDialog)
+})
+
+mux := http.NewServeMux()
+mux.Handle("/websip", handler)
+httpServer := &http.Server{Addr: ":8080", Handler: mux}
+log.Fatal(httpServer.ListenAndServe())
+```
+
+For an already accepted custom message connection, wrap it in `NewUA` and
 attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
 `OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` remain available
 for request-oriented applications. Dialogs expose `Do`, `WriteRequest`, `Ack`,

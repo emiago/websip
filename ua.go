@@ -19,7 +19,6 @@ type UA struct {
 	routers   []requestRouter
 	identity  sip.Uri
 	registrar sip.Uri
-	bearer    string
 }
 
 type requestRouter interface {
@@ -27,12 +26,11 @@ type requestRouter interface {
 }
 
 type uaConfig struct {
-	parser      *sip.Parser
-	transport   Transport
-	identity    sip.Uri
-	registrar   sip.Uri
-	bearerToken string
-	header      http.Header
+	parser    *sip.Parser
+	transport Transport
+	identity  sip.Uri
+	registrar sip.Uri
+	header    http.Header
 }
 
 // UAOption configures a UA. The same options are accepted by NewClient and
@@ -63,10 +61,6 @@ func WithIdentity(identity sip.Uri) UAOption {
 
 func WithRegistrar(registrar sip.Uri) UAOption {
 	return func(c *uaConfig) { c.registrar = registrar }
-}
-
-func WithBearerToken(token string) UAOption {
-	return func(c *uaConfig) { c.bearerToken = token }
 }
 
 func WithHTTPHeader(header http.Header) UAOption {
@@ -120,7 +114,6 @@ func newUA(conn MessageConn, cfg uaConfig) *UA {
 		Endpoint:  newEndpoint(conn, cfg.parser),
 		identity:  cfg.identity,
 		registrar: cfg.registrar,
-		bearer:    cfg.bearerToken,
 	}
 	u.Endpoint.OnRequest(u.dispatch)
 	return u
@@ -131,7 +124,7 @@ func (u *UA) apply(options ...UAOption) {
 		return
 	}
 	u.mu.RLock()
-	cfg := uaConfig{identity: u.identity, registrar: u.registrar, bearerToken: u.bearer}
+	cfg := uaConfig{identity: u.identity, registrar: u.registrar}
 	u.mu.RUnlock()
 	for _, option := range options {
 		if option != nil {
@@ -139,7 +132,7 @@ func (u *UA) apply(options ...UAOption) {
 		}
 	}
 	u.mu.Lock()
-	u.identity, u.registrar, u.bearer = cfg.identity, cfg.registrar, cfg.bearerToken
+	u.identity, u.registrar = cfg.identity, cfg.registrar
 	u.mu.Unlock()
 }
 
@@ -167,12 +160,6 @@ func (u *UA) Registrar() sip.Uri {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	return u.registrar
-}
-
-func (u *UA) BearerToken() string {
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.bearer
 }
 
 func (u *UA) requireIdentity() error {
