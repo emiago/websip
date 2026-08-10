@@ -100,7 +100,6 @@ From: <sip:alice@example.com>
 To: <sip:alice@example.com>
 TID: 550e8400-e29b-41d4-a716-446655440000
 CSeq: 1 REGISTER
-Contact: <sip:alice@client.invalid;transport=ws>;expires=900
 Authorization: Bearer eyJ...
 
 SIP/2.0 200 OK
@@ -108,7 +107,6 @@ From: <sip:alice@example.com>
 To: <sip:alice@example.com>
 TID: 550e8400-e29b-41d4-a716-446655440000
 CSeq: 1 REGISTER
-Contact: <sip:alice@client.invalid;transport=ws>;expires=900
 ~~~
 
 OAuth bearer processing follows RFC 8898. A server can challenge with 401 and
@@ -119,6 +117,12 @@ server's own audience-restricted credential; browser tokens are not forwarded.
 REGISTER authenticates the already-established WebSocket connection. Endpoint
 discovery before opening the WebSocket is deployment-specific; see
 [ARCHITECTURE.md](ARCHITECTURE.md).
+
+`Contact` is not required for REGISTER. The WebSocket connection itself is the
+registered transport binding, and the server does not need a SIP Contact URI to
+route requests on that connection. Implementations may accept or preserve a
+Contact header for gateway metadata, but WebSIP registration must not depend on
+it.
 
 When a WebSocket closes, its registration and dialogs are removed in v1.
 Reconnection/resumption is deliberately deferred.

@@ -45,7 +45,6 @@ From: <sip:alice@example.com>
 To: <sip:alice@example.com>
 TID: 550e8400-e29b-41d4-a716-446655440000
 CSeq: 1 REGISTER
-Contact: <sip:alice@client.invalid;transport=ws>;expires=900
 Authorization: Bearer eyJ...
 ```
 

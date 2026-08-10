@@ -90,6 +90,10 @@ attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
 `*Transaction`; inspect `tx.Request` and respond with `tx.Respond`. Dialogs
 expose `Do`, `WriteRequest`, `Ack`, and `Bye` for subsequent requests.
 
+For local diagnostics, wrap any `MessageConn` with `NewSIPTracer(conn)`. It
+parses and dumps inbound and outbound SIP messages to stderr (or to an assigned
+`SIPTracer.Writer`) before the connection is passed to the UA.
+
 `Client` is strictly the outgoing/UAC handle. It never consumes incoming
 requests or creates incoming dialogs. If one UA must both place and receive
 calls, attach both `NewClient(ua)` and `NewServer(ua)` to that UA.
