@@ -36,8 +36,9 @@ func main() {
 
 	dialog, response, err := client.Invite(ctx,
 		sip.Uri{Scheme: "sip", User: "demo", Host: "example.com"},
+		[]byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n"),
 		websip.WithBearerToken(*token),
-		websip.WithBody("application/sdp", []byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n")))
+	)
 	if err != nil {
 		log.Fatal(err)
 	}

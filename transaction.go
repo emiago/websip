@@ -1,11 +1,75 @@
 package websip
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
 )
+
+// Transaction is the request-bound WebSIP operation. For an incoming request,
+// handlers use Respond instead of routing a response through Server or UA;
+// the transaction already knows the connection selected by the transport
+// demultiplexer.
+type Transaction struct {
+	endpoint   *Endpoint
+	Request    *sip.Request
+	onResponse func(*sip.Response)
+}
+
+// TID returns the request's opaque transaction identifier.
+func (t *Transaction) TID() string {
+	if t == nil || t.Request == nil {
+		return ""
+	}
+	return headerValue(t.Request, "TID")
+}
+
+// Respond sends a response correlated to this transaction. REGISTER responses
+// receive the standard WebSIP capability headers automatically.
+func (t *Transaction) Respond(status int, reason string, body []byte, headers ...sip.Header) error {
+	return t.respond(status, reason, body, headers...)
+}
+
+func (t *Transaction) respond(status int, reason string, body []byte, headers ...sip.Header) error {
+	if t == nil || t.endpoint == nil || t.Request == nil {
+		return ErrInvalidMessage
+	}
+	if t.Request.Method == sip.REGISTER {
+		headers = registerResponseHeaders(headers)
+	}
+	res := sip.NewResponseFromRequest(t.Request, status, reason, body)
+	copyTID(t.Request, res)
+	for _, header := range headers {
+		if header != nil {
+			res.AppendHeader(header)
+		}
+	}
+	if err := t.endpoint.WriteContext(context.Background(), res); err != nil {
+		return err
+	}
+	if t.onResponse != nil {
+		t.onResponse(res)
+	}
+	return nil
+}
+
+// WriteResponse sends an explicitly constructed response through this
+// transaction's connection while retaining the caller's response headers.
+func (t *Transaction) WriteResponse(res *sip.Response) error {
+	if t == nil || t.endpoint == nil || res == nil {
+		return ErrInvalidMessage
+	}
+	copyTID(t.Request, res)
+	if err := t.endpoint.Write(res); err != nil {
+		return err
+	}
+	if t.onResponse != nil {
+		t.onResponse(res)
+	}
+	return nil
+}
 
 // transactionState is intentionally small: WebSIP tracks only correlation,
 // completion, cancellation, and connection failure. It does not implement

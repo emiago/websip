@@ -2,8 +2,8 @@ package websip
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/emiago/sipgo/sip"
@@ -14,14 +14,51 @@ import (
 // manage dialogs themselves.
 type Server struct {
 	*UA
-	mu         sync.Mutex
-	dialogs    map[string]*Dialog
-	onDialog   func(*Dialog)
-	handlers   map[sip.RequestMethod]RequestHandler
-	noRoute    RequestHandler
-	registerMu sync.Mutex
-	listenerMu sync.Mutex
-	listener   *http.Server
+	mu                sync.Mutex
+	dialogs           map[string]*Dialog
+	onDialog          func(*Dialog)
+	handlers          map[sip.RequestMethod]RequestHandler
+	legacyHandlers    map[sip.RequestMethod]func(*sip.Request)
+	noRoute           RequestHandler
+	legacyNoRoute     func(*sip.Request)
+	registerMu        sync.Mutex
+	onRegister        func(*RegisterTransaction)
+	onRegisterGeneric func(*Transaction)
+	onRegisterLegacy  func(*sip.Request)
+}
+
+// RegisterTransaction is the convenient no-body transaction wrapper for
+// REGISTER. It applies the standard registration headers automatically.
+type RegisterTransaction struct {
+	*Transaction
+}
+
+func (tx *RegisterTransaction) Respond(status int, reason string, headers ...sip.Header) error {
+	if tx == nil || tx.Transaction == nil {
+		return ErrInvalidMessage
+	}
+	return tx.Transaction.respond(status, reason, nil, headers...)
+}
+
+func registerResponseHeaders(headers []sip.Header) []sip.Header {
+	defaults := []sip.Header{
+		sip.NewHeader("Supported", "websip.v1,webrtc"),
+		sip.NewHeader("Allow", "REGISTER,INVITE,ACK,CANCEL,BYE,UPDATE,INFO,OPTIONS"),
+		sip.NewHeader("Expires", "900"),
+	}
+	for _, defaultHeader := range defaults {
+		present := false
+		for _, header := range headers {
+			if header != nil && strings.EqualFold(header.Name(), defaultHeader.Name()) {
+				present = true
+				break
+			}
+		}
+		if !present {
+			headers = append(headers, defaultHeader)
+		}
+	}
+	return headers
 }
 
 // NewServer creates a server role handle for an existing UA, matching
@@ -46,9 +83,10 @@ func NewServerWithConn(conn MessageConn, options ...ServerOption) *Server {
 
 func newServer(ua *UA) *Server {
 	s := &Server{
-		UA:       ua,
-		dialogs:  make(map[string]*Dialog),
-		handlers: make(map[sip.RequestMethod]RequestHandler),
+		UA:             ua,
+		dialogs:        make(map[string]*Dialog),
+		handlers:       make(map[sip.RequestMethod]RequestHandler),
+		legacyHandlers: make(map[sip.RequestMethod]func(*sip.Request)),
 	}
 	ua.addRouter(s)
 	return s
@@ -67,35 +105,86 @@ func (s *Server) OnInvite(handler func(*Dialog)) { s.OnDialog(handler) }
 
 // OnRequest registers a method-specific incoming request handler. Dialog
 // requests are also delivered to the matching Dialog.OnRequest handler.
-func (s *Server) OnRequest(method sip.RequestMethod, handler RequestHandler) {
+func (s *Server) OnRequest(method sip.RequestMethod, handler interface{}) {
 	s.mu.Lock()
 	if !supportedMethod(method) {
 		delete(s.handlers, method)
+		delete(s.legacyHandlers, method)
 		s.mu.Unlock()
 		return
 	}
-	if handler == nil {
-		delete(s.handlers, method)
-	} else {
-		s.handlers[method] = handler
+	delete(s.handlers, method)
+	delete(s.legacyHandlers, method)
+	switch h := handler.(type) {
+	case RequestHandler:
+		s.handlers[method] = h
+	case func(*Transaction):
+		s.handlers[method] = h
+	case func(*sip.Request):
+		s.legacyHandlers[method] = h
+	case nil:
+	default:
+		panic("websip: OnRequest expects func(*Transaction)")
 	}
 	s.mu.Unlock()
 }
 
-func (s *Server) OnAck(handler RequestHandler)    { s.OnRequest(sip.ACK, handler) }
-func (s *Server) OnBye(handler RequestHandler)    { s.OnRequest(sip.BYE, handler) }
-func (s *Server) OnCancel(handler RequestHandler) { s.OnRequest(sip.CANCEL, handler) }
-func (s *Server) OnInfo(handler RequestHandler)   { s.OnRequest(sip.INFO, handler) }
-func (s *Server) OnInviteRequest(handler RequestHandler) {
+func (s *Server) OnAck(handler interface{})    { s.OnRequest(sip.ACK, handler) }
+func (s *Server) OnBye(handler interface{})    { s.OnRequest(sip.BYE, handler) }
+func (s *Server) OnCancel(handler interface{}) { s.OnRequest(sip.CANCEL, handler) }
+func (s *Server) OnInfo(handler interface{})   { s.OnRequest(sip.INFO, handler) }
+func (s *Server) OnInviteRequest(handler interface{}) {
 	s.OnRequest(sip.INVITE, handler)
 }
-func (s *Server) OnOptions(handler RequestHandler)  { s.OnRequest(sip.OPTIONS, handler) }
-func (s *Server) OnRegister(handler RequestHandler) { s.OnRequest(sip.REGISTER, handler) }
-func (s *Server) OnUpdate(handler RequestHandler)   { s.OnRequest(sip.UPDATE, handler) }
+func (s *Server) OnOptions(handler interface{}) { s.OnRequest(sip.OPTIONS, handler) }
 
-func (s *Server) OnNoRoute(handler RequestHandler) {
+// OnRegister installs the registration transaction handler. The preferred
+// callback is func(*RegisterTransaction). A legacy func(*sip.Request) is also
+// accepted for source compatibility; legacy handlers do not receive automatic
+// registration headers.
+func (s *Server) OnRegister(handler interface{}) {
 	s.mu.Lock()
-	s.noRoute = handler
+	s.onRegister = nil
+	s.onRegisterGeneric = nil
+	s.onRegisterLegacy = nil
+	switch h := handler.(type) {
+	case RegisterHandler:
+		s.onRegister = h
+	case func(*RegisterTransaction):
+		s.onRegister = h
+	case func(*sip.Request):
+		s.onRegisterLegacy = h
+	case func(*Transaction):
+		s.onRegisterGeneric = h
+	case RequestHandler:
+		s.onRegisterGeneric = h
+	case nil:
+	default:
+		panic("websip: OnRegister expects func(*RegisterTransaction)")
+	}
+	s.mu.Unlock()
+}
+
+// RegisterHandler is the typed form accepted by OnRegister.
+type RegisterHandler func(*RegisterTransaction)
+
+func (s *Server) OnUpdate(handler interface{}) { s.OnRequest(sip.UPDATE, handler) }
+
+func (s *Server) OnNoRoute(handler interface{}) {
+	s.mu.Lock()
+	s.noRoute = nil
+	s.legacyNoRoute = nil
+	switch h := handler.(type) {
+	case RequestHandler:
+		s.noRoute = h
+	case func(*Transaction):
+		s.noRoute = h
+	case func(*sip.Request):
+		s.legacyNoRoute = h
+	case nil:
+	default:
+		panic("websip: OnNoRoute expects func(*Transaction)")
+	}
 	s.mu.Unlock()
 }
 
@@ -105,6 +194,9 @@ func (s *Server) RegisteredMethods() []string {
 	methods := make([]string, 0, len(s.handlers))
 	for method := range s.handlers {
 		methods = append(methods, method.String())
+	}
+	if (s.onRegister != nil || s.onRegisterGeneric != nil || s.onRegisterLegacy != nil) && s.handlers[sip.REGISTER] == nil {
+		methods = append(methods, sip.REGISTER.String())
 	}
 	return methods
 }
@@ -179,79 +271,53 @@ func (s *Server) removeDialog(callID string) {
 	s.mu.Unlock()
 }
 
-// Respond builds a response preserving the request's Call-ID, CSeq and TID.
-func (s *Server) Respond(req *sip.Request, status int, reason string, body []byte, headers ...sip.Header) error {
+func (s *Server) transaction(req *sip.Request) *Transaction {
+	tx := s.UA.transactionFor(req)
+	if tx != nil {
+		tx.onResponse = func(res *sip.Response) { s.transactionResponse(req, res) }
+	}
+	return tx
+}
+
+func (s *Server) transactionResponse(req *sip.Request, res *sip.Response) {
+	if res == nil || res.CSeq() == nil {
+		return
+	}
 	if req == nil {
-		return ErrInvalidMessage
+		return
 	}
-	res := sip.NewResponseFromRequest(req, status, reason, body)
-	copyTID(req, res)
-	for _, h := range headers {
-		if h != nil {
-			res.AppendHeader(h)
-		}
-	}
-	ep := s.UA.endpointForRequest(req)
-	if ep == nil {
-		return ErrClosed
-	}
-	err := ep.Write(res)
-	if err == nil && req.CallID() != nil {
+	if req.CallID() != nil {
 		s.mu.Lock()
 		d := s.dialogs[req.CallID().Value()]
 		s.mu.Unlock()
-		if d != nil && status >= 200 {
-			if req.Method == sip.INVITE && status < 300 {
+		if d != nil && res.StatusCode >= 200 {
+			if req.Method == sip.INVITE && res.StatusCode < 300 {
 				d.InviteResponse = res
 				d.setState(DialogEstablished)
-			} else if status >= 300 || req.Method == sip.BYE || req.Method == sip.CANCEL {
+			} else if res.StatusCode >= 300 || req.Method == sip.BYE || req.Method == sip.CANCEL {
 				d.setState(DialogTerminated)
 			}
 		}
 	}
-	if err == nil && req.Method == sip.REGISTER {
-		if status >= 200 && status < 300 {
-			ep.setState(StateReady)
-		} else {
-			ep.setState(StateConnecting)
+	if req.Method == sip.REGISTER {
+		if ep := s.UA.endpointForRequest(req); ep != nil {
+			if res.StatusCode >= 200 && res.StatusCode < 300 {
+				ep.setState(StateReady)
+			} else {
+				ep.setState(StateConnecting)
+			}
 		}
 	}
-	return err
 }
 
-func (s *Server) WriteResponse(res *sip.Response) error {
-	return s.UA.Write(res)
-}
-
-// ListenAndServe starts a plain HTTP WebSocket listener at /websip and adds
-// each accepted connection to this Server's UA. It is an optional convenience
-// for standalone servers; a Server can also be used only as an outgoing handle
-// on a UA that has a client transport.
-func (s *Server) ListenAndServe(addr string) error {
-	if s == nil || s.UA == nil || addr == "" {
-		return ErrInvalidMessage
+// ServeHTTP upgrades one HTTP request to WebSocket and serves the resulting
+// connection through this Server handle. It can be mounted directly on an
+// http.ServeMux or delegated to by an application's own HTTP handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s == nil || s.UA == nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
 	}
-	hs := &http.Server{Addr: addr, Handler: http.HandlerFunc(s.serveHTTP)}
-	s.listenerMu.Lock()
-	if s.listener != nil {
-		s.listenerMu.Unlock()
-		return errors.New("websip: server listener already running")
-	}
-	s.listener = hs
-	s.listenerMu.Unlock()
-	err := hs.ListenAndServe()
-	s.listenerMu.Lock()
-	if s.listener == hs {
-		s.listener = nil
-	}
-	s.listenerMu.Unlock()
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
-}
-
-func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := AcceptWebSocket(w, r)
 	if err != nil {
 		return
@@ -268,21 +334,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Close stops an optional listener, all endpoints, and the UA transport pool.
+// Close stops all endpoints and the UA transport pool.
 func (s *Server) Close() error {
-	s.listenerMu.Lock()
-	hs := s.listener
-	s.listenerMu.Unlock()
-	var first error
-	if hs != nil {
-		if err := hs.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			first = err
-		}
-	}
-	if err := s.UA.Close(); err != nil && first == nil {
-		first = err
-	}
-	return first
+	return s.UA.Close()
 }
 
 // Serve waits until ctx is cancelled or the connection closes.
@@ -300,21 +354,33 @@ func (s *Server) routeRequest(req *sip.Request) {
 	if req == nil {
 		return
 	}
+	tx := s.transaction(req)
+	if tx == nil {
+		return
+	}
 	if !supportedMethod(req.Method) {
 		s.mu.Lock()
 		noRoute := s.noRoute
+		legacyNoRoute := s.legacyNoRoute
 		s.mu.Unlock()
 		if noRoute != nil {
-			go noRoute(req)
+			go noRoute(tx)
+		} else if legacyNoRoute != nil {
+			go legacyNoRoute(req)
 		} else {
-			go func() { _ = s.Respond(req, 501, "Not Implemented", nil) }()
+			go func() { _ = tx.Respond(501, "Not Implemented", nil) }()
 		}
 		return
 	}
 	var d *Dialog
 	var dialogHandler func(*Dialog)
 	var handler RequestHandler
+	var legacyHandler func(*sip.Request)
+	var registerHandler func(*RegisterTransaction)
+	var registerGeneric func(*Transaction)
+	var registerLegacy func(*sip.Request)
 	var noRoute RequestHandler
+	var legacyNoRoute func(*sip.Request)
 	createdDialog := false
 	callID := ""
 	if req.CallID() != nil {
@@ -335,7 +401,12 @@ func (s *Server) routeRequest(req *sip.Request) {
 		createdDialog = true
 	}
 	handler = s.handlers[req.Method]
+	legacyHandler = s.legacyHandlers[req.Method]
+	registerHandler = s.onRegister
+	registerGeneric = s.onRegisterGeneric
+	registerLegacy = s.onRegisterLegacy
 	noRoute = s.noRoute
+	legacyNoRoute = s.legacyNoRoute
 	s.mu.Unlock()
 
 	if req.Method == sip.REGISTER {
@@ -353,24 +424,53 @@ func (s *Server) routeRequest(req *sip.Request) {
 			}
 			dialogHandler(d)
 		}()
+	} else if req.Method == sip.REGISTER && registerHandler != nil {
+		go func() {
+			defer s.registerMu.Unlock()
+			registerHandler(&RegisterTransaction{Transaction: tx})
+		}()
+	} else if req.Method == sip.REGISTER && registerGeneric != nil {
+		go func() {
+			defer s.registerMu.Unlock()
+			registerGeneric(tx)
+		}()
+	} else if req.Method == sip.REGISTER && registerLegacy != nil {
+		go func() {
+			defer s.registerMu.Unlock()
+			registerLegacy(req)
+		}()
 	} else if handler != nil {
 		go func() {
 			if req.Method == sip.REGISTER {
 				defer s.registerMu.Unlock()
 			}
-			handler(req)
+			handler(tx)
+		}()
+	} else if legacyHandler != nil {
+		go func() {
+			if req.Method == sip.REGISTER {
+				defer s.registerMu.Unlock()
+			}
+			legacyHandler(req)
 		}()
 	} else if noRoute != nil {
 		go func() {
 			if req.Method == sip.REGISTER {
 				defer s.registerMu.Unlock()
 			}
-			noRoute(req)
+			noRoute(tx)
+		}()
+	} else if legacyNoRoute != nil {
+		go func() {
+			if req.Method == sip.REGISTER {
+				defer s.registerMu.Unlock()
+			}
+			legacyNoRoute(req)
 		}()
 	} else if req.Method == sip.REGISTER {
 		s.registerMu.Unlock()
 	}
 	if d != nil && !createdDialog {
-		d.dispatch(req)
+		d.dispatch(tx)
 	}
 }

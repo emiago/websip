@@ -2,6 +2,7 @@ package websip
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 
@@ -26,6 +27,13 @@ func WithBody(contentType string, body []byte) RequestOption {
 		}
 		req.SetBody(body)
 	}
+}
+
+// WithSDP adds an SDP offer body to a request. Client.Invite applies this
+// automatically for its offer argument; the option is useful for UPDATE or
+// other application-specific requests carrying SDP.
+func WithSDP(offer []byte) RequestOption {
+	return WithBody("application/sdp", offer)
 }
 
 // WithBearerToken adds an OAuth bearer credential to this request only. The
@@ -191,16 +199,20 @@ func (c *Client) Register(ctx context.Context, options ...RequestOption) (*sip.R
 	return res, nil
 }
 
-// Invite builds and sends an INVITE, returning a dialog after a successful
-// final response.
-func (c *Client) Invite(ctx context.Context, to sip.Uri, options ...RequestOption) (*Dialog, *sip.Response, error) {
+// Invite builds and sends an INVITE carrying an SDP offer, returning a dialog
+// after a successful final response. Additional options can add authorization
+// or headers and are applied after the default SDP body.
+func (c *Client) Invite(ctx context.Context, to sip.Uri, offer []byte, options ...RequestOption) (*Dialog, *sip.Response, error) {
 	if to.Host == "" {
 		return nil, nil, ErrInvalidMessage
+	}
+	if len(offer) == 0 {
+		return nil, nil, fmt.Errorf("%w: INVITE requires an SDP offer", ErrInvalidMessage)
 	}
 	if err := c.requireIdentity(); err != nil {
 		return nil, nil, err
 	}
-	req := c.buildRequest(sip.INVITE, to, options...)
+	req := c.buildRequest(sip.INVITE, to, append([]RequestOption{WithSDP(offer)}, options...)...)
 	target := requestTarget(req)
 	ep, err := c.endpointFor(ctx, target)
 	if err != nil {

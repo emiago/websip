@@ -47,10 +47,10 @@ type uaConfig struct {
 // NewServer for convenience when a handle is created after the UA.
 type UAOption func(*uaConfig)
 
-// RequestHandler receives an incoming request on a Server handle. WebSIP
-// does not expose an RFC 3261 transaction object; responses are correlated by
-// TID and can be written with Server.Respond or UA.Write.
-type RequestHandler func(*sip.Request)
+// RequestHandler receives an incoming request transaction on a Server handle.
+// Responses are written through tx.Respond, which is already bound to the
+// connection selected by the transport demultiplexer.
+type RequestHandler func(*Transaction)
 
 // ClientOption and ServerOption are aliases for UAOption, as the connection,
 // parser, and identity belong to the shared UA rather than a role handle.
@@ -243,6 +243,13 @@ func (u *UA) endpointForRequest(req *sip.Request) *Endpoint {
 	ep := u.Endpoint
 	u.mu.RUnlock()
 	return ep
+}
+
+func (u *UA) transactionFor(req *sip.Request) *Transaction {
+	if req == nil {
+		return nil
+	}
+	return &Transaction{endpoint: u.endpointForRequest(req), Request: req}
 }
 
 func (u *UA) endpointForMessage(msg sip.Message) *Endpoint {

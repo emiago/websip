@@ -45,8 +45,8 @@ Transport / MessageConn
 `DialClient` and `NewServerWithConn` are convenience constructors. The shared
 UA permits both role handles on pooled connections for B2BUA-style code: Client is
 the outgoing/UAC side, while Server owns incoming request and dialog routing.
-Applications that need full control can use `UA.OnRequest`/`UA.Write` and keep
-their own dialog map.
+Applications that need full control can use `UA.OnRequest` for raw parsing and
+the request-bound `Transaction` for correlated responses.
 
 ## 2. Relationship to SIP over WebSocket
 

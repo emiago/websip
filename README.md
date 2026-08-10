@@ -53,37 +53,41 @@ if _, err := client.Register(ctx, websip.WithBearerToken(token)); err != nil {
 }
 dialog, _, err := client.Invite(ctx,
 	sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"},
+	offer,
 	websip.WithBearerToken(token),
-	websip.WithBody("application/sdp", offer))
+)
 ```
 
-For an HTTP WebSocket endpoint, mount `NewServerHandler` on an `http.ServeMux`.
-The handler upgrades each request and creates one `UA` and `Server` per WebSIP
-connection; the standard `http.Server` remains responsible for listening, TLS,
-timeouts, and shutdown:
+`Client.Invite` requires a non-empty SDP offer and sets `Content-Type:
+application/sdp` automatically. An incoming server dialog can answer with
+`dialog.Answer(sdp)`, which sends `200 OK` with the SDP answer.
+
+`Server.OnRegister` receives a `RegisterTransaction`; calling
+`tx.Respond(200, "OK")` automatically includes the standard WebSIP
+`Supported`, `Allow`, and `Expires` response headers. Custom headers, such as
+`WWW-Authenticate` for a challenge, can be passed to `Respond`.
+
+For an HTTP WebSocket endpoint, create one server handle, install its handlers,
+and mount `server.ServeHTTP` on your `http.ServeMux`. The standard
+`http.Server` remains responsible for listening, TLS, timeouts, and shutdown:
 
 ```go
-handler := websip.NewServerHandler(func(server *websip.Server, r *http.Request) {
-	server.OnRegister(handleRegister(server))
-	server.OnDialog(handleDialog)
-})
+ua, _ := websip.NewUA(nil)
+server, _ := websip.NewServer(ua)
+server.OnRegister(handleRegister(server))
+server.OnDialog(handleDialog)
 
 mux := http.NewServeMux()
-mux.Handle("/websip", handler)
+mux.Handle("/websip", http.HandlerFunc(server.ServeHTTP))
 httpServer := &http.Server{Addr: ":8080", Handler: mux}
 log.Fatal(httpServer.ListenAndServe())
 ```
 
-For a minimal standalone endpoint, `server.ListenAndServe(":8080")` accepts
-connections into that same server handle. This is optional: the handle can be
-used first for outbound REGISTER/INVITE and later started as a listener. The
-equivalent per-connection convenience is `handler.ListenAndServe(":8080")`.
-
 For an already accepted custom message connection, wrap it in `NewUAWithConn` and
 attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
-`OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` remain available
-for request-oriented applications. Dialogs expose `Do`, `WriteRequest`, `Ack`,
-and `Bye` for subsequent requests.
+`OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` receive a
+`*Transaction`; inspect `tx.Request` and respond with `tx.Respond`. Dialogs
+expose `Do`, `WriteRequest`, `Ack`, and `Bye` for subsequent requests.
 
 `Client` is strictly the outgoing/UAC handle. It never consumes incoming
 requests or creates incoming dialogs. If one UA must both place and receive

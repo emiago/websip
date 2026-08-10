@@ -16,14 +16,14 @@ func testContext(t *testing.T) (context.Context, context.CancelFunc) {
 
 func registerTestClient(t *testing.T, c *Client, s *Server) {
 	t.Helper()
-	s.OnRegister(func(req *sip.Request) {
-		if headerValue(req, "TID") == "" {
+	s.OnRegister(func(tx *Transaction) {
+		if tx.TID() == "" {
 			t.Errorf("REGISTER missing TID")
 		}
-		if req.CallID() != nil {
+		if tx.Request.CallID() != nil {
 			t.Errorf("REGISTER should not require Call-ID")
 		}
-		if err := s.Respond(req, 200, "OK", nil); err != nil {
+		if err := tx.Respond(200, "OK", nil); err != nil {
 			t.Errorf("respond register: %v", err)
 		}
 	})
@@ -38,8 +38,8 @@ func TestRegisterAndReady(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
 	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
-	s.OnRegister(func(req *sip.Request) {
-		if err := s.Respond(req, 200, "OK", nil); err != nil {
+	s.OnRegister(func(tx *RegisterTransaction) {
+		if err := tx.Respond(200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
 		}
 	})
@@ -48,6 +48,11 @@ func TestRegisterAndReady(t *testing.T) {
 	res, err := c.Register(ctx)
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("register = %v, %v", res, err)
+	}
+	for _, header := range []string{"Supported", "Allow", "Expires"} {
+		if headerValue(res, header) == "" {
+			t.Fatalf("REGISTER response missing default %s header", header)
+		}
 	}
 	if c.State() != StateReady {
 		t.Fatalf("state = %s", c.State())
@@ -61,8 +66,8 @@ func TestRegisterAndReady(t *testing.T) {
 func TestNewClientCreatesConnectionThroughTransport(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
 	s := NewServerWithConn(serverConn)
-	s.OnRegister(func(req *sip.Request) {
-		if err := s.Respond(req, 200, "OK", nil); err != nil {
+	s.OnRegister(func(tx *Transaction) {
+		if err := tx.Respond(200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
 		}
 	})
@@ -91,13 +96,13 @@ func TestInviteCreatesDialogAndRoutesByCallID(t *testing.T) {
 	serverDialog := make(chan *Dialog, 1)
 	s.OnDialog(func(d *Dialog) {
 		serverDialog <- d
-		if err := d.Respond(200, "OK", []byte("answer")); err != nil {
+		if err := d.Answer([]byte("answer")); err != nil {
 			t.Errorf("respond: %v", err)
 		}
 	})
 	ctx, cancel := testContext(t)
 	defer cancel()
-	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"}, []byte("offer"))
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("invite = %v, %v", res, err)
 	}
@@ -130,14 +135,14 @@ func TestClientInviteWaitsThroughProvisionalResponses(t *testing.T) {
 		if err := d.Respond(180, "Ringing", nil); err != nil {
 			t.Errorf("respond 180: %v", err)
 		}
-		if err := d.Respond(200, "OK", []byte("answer")); err != nil {
+		if err := d.Answer([]byte("answer")); err != nil {
 			t.Errorf("respond 200: %v", err)
 		}
 	})
 
 	ctx, cancel := testContext(t)
 	defer cancel()
-	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"}, []byte("offer"))
 	if err != nil {
 		t.Fatalf("invite = %v", err)
 	}
@@ -164,8 +169,8 @@ func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	c := NewClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	registerTestClient(t, c, s)
-	s.OnRequest(sip.INFO, func(req *sip.Request) {
-		if err := s.Respond(req, 200, "OK", nil); err != nil {
+	s.OnRequest(sip.INFO, func(tx *Transaction) {
+		if err := tx.Respond(200, "OK", nil); err != nil {
 			t.Errorf("respond: %v", err)
 		}
 	})
@@ -204,8 +209,8 @@ func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.OnRegister(func(req *sip.Request) {
-		_ = server.Respond(req, 200, "OK", nil)
+	server.OnRegister(func(tx *Transaction) {
+		_ = tx.Respond(200, "OK", nil)
 	})
 	server.OnDialog(func(d *Dialog) {
 		_ = d.Respond(200, "OK", nil)
@@ -213,9 +218,9 @@ func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
 	ackReceived := make(chan struct{}, 1)
 	byeReceived := make(chan struct{}, 1)
 	server.OnAck(func(req *sip.Request) { ackReceived <- struct{}{} })
-	server.OnBye(func(req *sip.Request) {
+	server.OnBye(func(tx *Transaction) {
 		byeReceived <- struct{}{}
-		_ = server.Respond(req, 200, "OK", nil)
+		_ = tx.Respond(200, "OK", nil)
 	})
 
 	ctx, cancel := testContext(t)
@@ -223,7 +228,7 @@ func TestUserAgentHandlesAndDialogRequests(t *testing.T) {
 	if _, err := client.Register(ctx); err != nil {
 		t.Fatal(err)
 	}
-	d, _, err := client.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"})
+	d, _, err := client.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"}, []byte("offer"))
 	if err != nil {
 		t.Fatal(err)
 	}

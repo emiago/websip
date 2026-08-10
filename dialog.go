@@ -58,7 +58,8 @@ type Dialog struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	onState        []func(DialogState)
-	onReq          func(*sip.Request)
+	onReq          func(*Transaction)
+	onReqLegacy    func(*sip.Request)
 	stateRead      []chan DialogState
 	onEnd          func()
 }
@@ -147,19 +148,33 @@ func (d *Dialog) setInvite(req *sip.Request) {
 	d.mu.Unlock()
 }
 
-// OnRequest receives in-dialog requests routed by the owning role handle.
-func (d *Dialog) OnRequest(handler func(*sip.Request)) {
+// OnRequest receives in-dialog request transactions routed by the owning role
+// handle. A legacy raw-request callback is accepted for compatibility.
+func (d *Dialog) OnRequest(handler interface{}) {
 	d.mu.Lock()
-	d.onReq = handler
+	d.onReq = nil
+	d.onReqLegacy = nil
+	switch h := handler.(type) {
+	case func(*Transaction):
+		d.onReq = h
+	case func(*sip.Request):
+		d.onReqLegacy = h
+	case nil:
+	default:
+		panic("websip: Dialog.OnRequest expects func(*Transaction)")
+	}
 	d.mu.Unlock()
 }
 
-func (d *Dialog) dispatch(req *sip.Request) {
+func (d *Dialog) dispatch(tx *Transaction) {
 	d.mu.Lock()
 	handler := d.onReq
+	legacy := d.onReqLegacy
 	d.mu.Unlock()
 	if handler != nil {
-		go handler(req)
+		go handler(tx)
+	} else if legacy != nil && tx != nil {
+		go legacy(tx.Request)
 	}
 }
 
@@ -169,7 +184,7 @@ func (d *Dialog) ReadRequest(req *sip.Request) error {
 	if req == nil || req.CallID() == nil || req.CallID().Value() != d.id {
 		return ErrDialogNotFound
 	}
-	d.dispatch(req)
+	d.dispatch(&Transaction{endpoint: d.ep, Request: req})
 	return nil
 }
 
@@ -332,6 +347,27 @@ func (d *Dialog) RespondTo(req *sip.Request, status int, reason string, body []b
 
 func (d *Dialog) Respond(status int, reason string, body []byte, headers ...sip.Header) error {
 	return d.RespondTo(d.InviteRequest, status, reason, body, headers...)
+}
+
+// Answer accepts an incoming SDP offer with a 200 OK response carrying an SDP
+// answer. It is the common server-side path for an INVITE-created dialog.
+func (d *Dialog) Answer(sdp []byte, headers ...sip.Header) error {
+	if len(sdp) == 0 {
+		return fmt.Errorf("%w: SDP answer is required", ErrInvalidMessage)
+	}
+	if headerValueFromHeaders(headers, "Content-Type") == "" {
+		headers = append(headers, sip.NewHeader("Content-Type", "application/sdp"))
+	}
+	return d.Respond(200, "OK", sdp, headers...)
+}
+
+func headerValueFromHeaders(headers []sip.Header, name string) string {
+	for _, header := range headers {
+		if header != nil && header.Name() == name {
+			return header.Value()
+		}
+	}
+	return ""
 }
 
 // ClientDialog and ServerDialog remain aliases for source compatibility. New
