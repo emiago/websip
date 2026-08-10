@@ -333,7 +333,7 @@ func (d *Dialog) RespondTo(req *sip.Request, status int, reason string, body []b
 	if status >= 200 {
 		if req.Method == sip.INVITE {
 			d.InviteResponse = res
-			if status >= 300 {
+			if status < 200 || status >= 300 {
 				d.setState(DialogTerminated)
 			} else {
 				d.setState(DialogEstablished)

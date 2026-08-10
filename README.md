@@ -29,8 +29,9 @@ go run ./examples/client -host localhost:8080 -token demo-token
 
 The complete programs are [examples/server/main.go](examples/server/main.go)
 and [examples/client/main.go](examples/client/main.go). The server example
-accepts the demonstration token; production code should use WSS and validate
-the bearer token, Origin, authorized identities, and requested destination.
+accepts the demonstration token from `-token` and validates it on both REGISTER
+and INVITE; production code should use WSS and validate the bearer token,
+Origin, authorized identities, and requested destination.
 
 ## Package model
 
