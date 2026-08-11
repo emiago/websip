@@ -164,6 +164,93 @@ func TestClientInviteWaitsThroughProvisionalResponses(t *testing.T) {
 	_ = c.Close()
 }
 
+func TestOnDialogCleanupRejectsUnansweredInvite(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	s := NewServerWithConn(serverConn)
+	registerTestClient(t, c, s)
+
+	ready := make(chan *Dialog, 1)
+	release := make(chan struct{})
+	s.OnDialog(func(d *Dialog) {
+		ready <- d
+		<-release
+	})
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	result := make(chan struct {
+		res *sip.Response
+		err error
+	}, 1)
+	go func() {
+		d, res, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"}, []byte("offer"))
+		if d != nil && d.State() != DialogTerminated {
+			err = errors.New("client dialog was not terminated")
+		}
+		result <- struct {
+			res *sip.Response
+			err error
+		}{res, err}
+	}()
+
+	select {
+	case <-ready:
+		close(release)
+	case <-ctx.Done():
+		t.Fatal("server did not receive INVITE")
+	}
+	select {
+	case got := <-result:
+		if got.err != nil || got.res == nil || got.res.StatusCode != 480 {
+			t.Fatalf("Invite = %v, %v; want 480", got.res, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("unanswered INVITE was not rejected")
+	}
+	_ = c.Close()
+}
+
+func TestOnDialogCleanupSendsByeAfterAnswer(t *testing.T) {
+	clientConn, serverConn := NewMemoryConnPair()
+	clientUA, err := NewUA(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(clientUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientServer, err := NewServer(clientUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServerWithConn(serverConn)
+	registerTestClient(t, c, s)
+	byeReceived := make(chan struct{}, 1)
+	clientServer.OnBye(func(tx *Transaction) {
+		byeReceived <- struct{}{}
+		_ = tx.Respond(200, "OK", nil)
+	})
+	s.OnDialog(func(d *Dialog) {
+		if err := d.Answer([]byte("answer")); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, _, err := c.Invite(ctx, sip.Uri{Scheme: "sip", User: "bob", Host: "example.com"}, []byte("offer")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-byeReceived:
+	case <-ctx.Done():
+		t.Fatal("server did not send automatic BYE")
+	}
+	_ = c.Close()
+}
+
 func TestRequestsWithDifferentCallIDsCanBeInFlight(t *testing.T) {
 	clientConn, serverConn := NewMemoryConnPair()
 	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))

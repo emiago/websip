@@ -37,6 +37,7 @@ func main() {
 		log.Fatal(err)
 	}
 	server.OnRegister(func(tx *websip.RegisterTransaction) {
+		log.Printf("REGISTER received")
 		if !bearerAuthorized(tx.Request, *token) {
 			_ = tx.Respond(401, "Unauthorized", nil,
 				sip.NewHeader("WWW-Authenticate", `Bearer realm="example"`))
@@ -46,13 +47,26 @@ func main() {
 		_ = tx.Respond(200, "OK", nil)
 	})
 	server.OnDialog(func(dialog *websip.Dialog) {
+		log.Printf("new dialog received: id=%s", dialog.ID())
 		if !bearerAuthorized(dialog.InitialRequest(), *token) {
 			_ = dialog.Respond(401, "Unauthorized", nil,
 				sip.NewHeader("WWW-Authenticate", `Bearer realm="example"`))
 			return
 		}
 		response := []byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n")
-		_ = dialog.Answer(response)
+		if err := dialog.Answer(response); err != nil {
+			log.Printf("failed to answer dialog: %v", err)
+			return
+		}
+		// OnDialog owns the dialog for the duration of this blocking
+		// callback. A remote BYE cancels Context and releases the handler.
+		<-dialog.Context().Done()
+	})
+	server.OnBye(func(tx *websip.Transaction) {
+		log.Printf("BYE received")
+		if err := tx.Respond(200, "OK", nil); err != nil {
+			log.Printf("failed to respond to BYE: %v", err)
+		}
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/websip", http.HandlerFunc(server.ServeHTTP))

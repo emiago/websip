@@ -50,18 +50,23 @@ type Dialog struct {
 	id             string
 	InviteRequest  *sip.Request
 	InviteResponse *sip.Response
-	recipient      sip.Uri
-	mu             sync.Mutex
-	state          DialogState
-	nextSeq        uint32
-	lastSeq        uint32
-	ctx            context.Context
-	cancel         context.CancelFunc
-	onState        []func(DialogState)
-	onReq          func(*Transaction)
-	onReqLegacy    func(*sip.Request)
-	stateRead      []chan DialogState
-	onEnd          func()
+	// inviteTx is retained for an incoming INVITE so lifecycle cleanup can
+	// send the final response through the request's transaction. It is not
+	// part of dialog identity; Call-ID remains the dialog key.
+	inviteTx    *Transaction
+	recipient   sip.Uri
+	mu          sync.Mutex
+	state       DialogState
+	hangingUp   bool
+	nextSeq     uint32
+	lastSeq     uint32
+	ctx         context.Context
+	cancel      context.CancelFunc
+	onState     []func(DialogState)
+	onReq       func(*Transaction)
+	onReqLegacy func(*sip.Request)
+	stateRead   []chan DialogState
+	onEnd       func()
 }
 
 func newDialog(ep *Endpoint, id string, state DialogState) *Dialog {
@@ -144,6 +149,15 @@ func (d *Dialog) setInvite(req *sip.Request) {
 			d.lastSeq = cseq.SeqNo
 			d.nextSeq = cseq.SeqNo + 1
 		}
+	}
+	d.mu.Unlock()
+}
+
+func (d *Dialog) setInviteTransaction(tx *Transaction) {
+	d.mu.Lock()
+	d.inviteTx = tx
+	if tx != nil {
+		d.InviteRequest = tx.Request
 	}
 	d.mu.Unlock()
 }
@@ -301,6 +315,69 @@ func (d *Dialog) Bye(ctx context.Context, recipients ...sip.Uri) (*sip.Response,
 		return nil, ErrInvalidMessage
 	}
 	return d.Do(ctx, sip.NewRequest(sip.BYE, recipient))
+}
+
+// Hangup terminates the dialog according to its current lifecycle state.
+// For an unanswered incoming INVITE it sends 480 Temporarily Unavailable;
+// for an established dialog it sends BYE and waits for the final response.
+// It is safe to call more than once: only the first call performs wire I/O.
+//
+// Server.OnDialog calls Hangup automatically after the blocking handler
+// returns, matching the lifecycle convention used by Diago.
+func (d *Dialog) Hangup(ctx context.Context) error {
+	if d == nil {
+		return ErrInvalidMessage
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	d.mu.Lock()
+	if d.hangingUp || d.state == DialogTerminated || d.state == DialogTerminating {
+		d.mu.Unlock()
+		return nil
+	}
+	d.hangingUp = true
+	state := d.state
+	inviteTx := d.inviteTx
+	inviteReq := d.InviteRequest
+	recipient := d.recipient
+	d.mu.Unlock()
+
+	switch state {
+	case DialogIncomingPending:
+		var err error
+		if inviteTx != nil {
+			err = inviteTx.Respond(480, "Temporarily Unavailable", nil)
+		} else if inviteReq != nil {
+			err = d.RespondTo(inviteReq, 480, "Temporarily Unavailable", nil)
+		} else {
+			err = ErrInvalidMessage
+		}
+		d.setState(DialogTerminated)
+		return err
+	case DialogEstablished:
+		_, err := d.Bye(ctx, recipient)
+		if err != nil {
+			// A failed BYE still means this local dialog can no longer be
+			// served. The transport/transaction error is returned to the
+			// caller while state cleanup remains deterministic.
+			d.setState(DialogTerminated)
+		}
+		return err
+	case DialogOutgoingPending:
+		// Outgoing pending dialogs have no server INVITE transaction to
+		// answer. CANCEL is the corresponding request-level cleanup.
+		_, err := d.Cancel(ctx, recipient)
+		d.setState(DialogTerminated)
+		return err
+	case DialogNew:
+		d.setState(DialogTerminated)
+		return nil
+	default:
+		d.setState(DialogTerminated)
+		return nil
+	}
 }
 
 func (d *Dialog) Cancel(ctx context.Context, recipient sip.Uri) (*sip.Response, error) {

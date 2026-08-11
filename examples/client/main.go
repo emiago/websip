@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"websip"
 
@@ -36,7 +37,7 @@ func main() {
 	}
 
 	dialog, response, err := client.Invite(ctx,
-		sip.Uri{Scheme: "sip", User: "demo", Host: "example.com"},
+		sip.Uri{Scheme: "sip", User: "demo", Host: *host},
 		[]byte("v=0\r\no=websip 1 1 IN IP4 127.0.0.1\r\ns=WebSIP demo\r\n"),
 		websip.WithBearerToken(*token),
 	)
@@ -45,5 +46,10 @@ func main() {
 	}
 	fmt.Printf("INVITE response: %d %s, dialog=%s\n", response.StatusCode, response.Reason, dialog.ID())
 	<-ctx.Done()
-	_, _ = dialog.Bye(context.Background())
+	log.Printf("interrupt received, ending dialog")
+	byeCtx, cancelBye := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelBye()
+	if _, err := dialog.Bye(byeCtx); err != nil {
+		log.Printf("BYE failed: %v", err)
+	}
 }

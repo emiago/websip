@@ -2,9 +2,11 @@ package websip
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/emiago/sipgo/sip"
 )
@@ -92,8 +94,11 @@ func newServer(ua *UA) *Server {
 	return s
 }
 
-// OnDialog is called for each new incoming INVITE. The handler should answer
-// the supplied dialog or install a dialog-specific request handler.
+// OnDialog is called for each new incoming INVITE as a blocking dialog
+// lifecycle handler. Keep the handler running while the call is active (for
+// example by waiting on d.Context().Done()). When it returns, the server
+// automatically hangs up: an unanswered dialog receives 480 Temporarily
+// Unavailable, while an established dialog receives BYE.
 func (s *Server) OnDialog(handler func(*Dialog)) {
 	s.mu.Lock()
 	s.onDialog = handler
@@ -396,6 +401,7 @@ func (s *Server) routeRequest(req *sip.Request) {
 		// dialog cost; ordinary ACK/BYE/etc. remain request-only.
 		d = newDialog(s.UA.endpointForRequest(req), callID, DialogIncomingPending)
 		d.setInvite(req)
+		d.setInviteTransaction(tx)
 		d.onEnd = func() { s.removeDialog(callID) }
 		s.dialogs[callID] = d
 		createdDialog = true
@@ -419,10 +425,17 @@ func (s *Server) routeRequest(req *sip.Request) {
 	}
 	if dialogHandler != nil {
 		go func() {
-			if req.Method == sip.REGISTER {
-				defer s.registerMu.Unlock()
-			}
 			dialogHandler(d)
+			// The callback is deliberately a blocking lifecycle function.
+			// Once it returns, mirror Diago's Serve behavior and make sure
+			// the SIP dialog is not left open accidentally.
+			ctx, cancel := context.WithTimeout(d.Context(), 10*time.Second)
+			defer cancel()
+			if err := d.Hangup(ctx); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+				// There is no server-wide error callback in the compact API;
+				// the dialog state is still cleaned up by Hangup. Applications
+				// that need wire-level errors can call d.Hangup themselves.
+			}
 		}()
 	} else if req.Method == sip.REGISTER && registerHandler != nil {
 		go func() {

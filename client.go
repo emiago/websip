@@ -138,15 +138,20 @@ func DialClient(ctx context.Context, target string, options ...ClientOption) (*C
 	return c, nil
 }
 
-// newClientWithConn wraps an already-created connection. It is convenient for
+// NewClientWithConn wraps an already-created connection. It is convenient for
 // accepted WebSockets and tests.
-func newClientWithConn(conn MessageConn, options ...ClientOption) *Client {
+func NewClientWithConn(conn MessageConn, options ...ClientOption) *Client {
 	ua, err := newUAWithConn(conn, options...)
 	if err != nil {
 		return nil
 	}
 	c, _ := NewClient(ua)
 	return c
+}
+
+// newClientWithConn is retained for package-local source compatibility.
+func newClientWithConn(conn MessageConn, options ...ClientOption) *Client {
+	return NewClientWithConn(conn, options...)
 }
 
 func newClient(ua *UA) *Client {

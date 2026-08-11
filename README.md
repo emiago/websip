@@ -85,10 +85,15 @@ log.Fatal(httpServer.ListenAndServe())
 ```
 
 For an already accepted custom message connection, pass it to `NewUA` and
-attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE hook;
+attach `NewServer(ua)`. `server.OnDialog` is the high-level INVITE lifecycle
+hook and is intentionally blocking: keep the callback alive while the call is
+active, commonly with `<-dialog.Context().Done()`. When the callback returns,
+the server automatically calls `dialog.Hangup`; an unanswered INVITE receives
+`480 Temporarily Unavailable`, while an established dialog receives `BYE`.
 `OnAck`, `OnBye`, `OnCancel`, and `OnRequest(method, handler)` receive a
 `*Transaction`; inspect `tx.Request` and respond with `tx.Respond`. Dialogs
-expose `Do`, `WriteRequest`, `Ack`, and `Bye` for subsequent requests.
+expose `Do`, `WriteRequest`, `Ack`, `Bye`, and `Hangup` for explicit lifecycle
+control.
 
 For local diagnostics, wrap any `MessageConn` with `NewSIPTracer(conn)`. It
 parses and dumps inbound and outbound SIP messages to stderr (or to an assigned

@@ -91,6 +91,9 @@ an incoming-call event and chooses accept or reject.
 - Accept sends `200 OK` and transitions to `ESTABLISHED`.
 - Reject sends a final error and transitions to `TERMINATED`.
 - The application may cancel before accepting.
+- `Server.OnDialog` treats handler return as lifecycle completion. If no 2xx
+  was sent, the library sends `480 Temporarily Unavailable`; otherwise it sends
+  BYE and waits for its final response.
 
 ### `ESTABLISHED`
 

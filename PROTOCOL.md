@@ -148,6 +148,10 @@ policy handles it outside the WebSIP profile.
 
 INVITE receives optional 1xx progress and one final response. A 2xx response
 moves the dialog directly to ESTABLISHED. A 4xx, 5xx, or 6xx response ends it.
+A server-side dialog handler is a blocking lifecycle callback. If it returns
+before the INVITE is accepted, the server sends `480 Temporarily Unavailable`;
+after acceptance it sends BYE. Applications may call `Hangup` explicitly, but
+the server still treats handler return as ownership release.
 ACK is not required in the dialog-first profile; a SIP gateway may synthesize
 or consume ACK for a full RFC 3261 peer.
 
