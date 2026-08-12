@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"websip"
+	"github.com/emiago/websip"
 
 	"github.com/emiago/sipgo/sip"
 )

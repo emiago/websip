@@ -1,4 +1,4 @@
-module websip
+module github.com/emiago/websip
 
 go 1.25
 

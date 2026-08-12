@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"websip"
+	"github.com/emiago/websip"
 
 	"github.com/emiago/sipgo/sip"
 )
