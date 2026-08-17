@@ -8,6 +8,9 @@ correlated by UUID-style `TID`; `Call-ID` selects the dialog.
 The package includes a small adapter for `nhooyr.io/websocket`, while the
 `MessageConn` interface remains available for other WebSocket libraries.
 
+
+**NOTE**: **This is AI assisted built and it needs more review and carefull crafting before going 1.0**
+
 ## Run a real two-process example
 
 The example starts a plain WebSocket WebSIP server in one terminal and a client in another.
