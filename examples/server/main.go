@@ -39,12 +39,13 @@ func main() {
 	server.OnRegister(func(tx *websip.RegisterTransaction) {
 		log.Printf("REGISTER received")
 		if !bearerAuthorized(tx.Request, *token) {
-			_ = tx.Respond(401, "Unauthorized", nil,
-				sip.NewHeader("WWW-Authenticate", `Bearer realm="example"`))
+			res := sip.NewResponseFromRequest(tx.Request, 401, "Unauthorized", nil)
+			res.AppendHeader(sip.NewHeader("WWW-Authenticate", `Bearer realm="example"`))
+			_ = tx.Respond(res)
 			return
 		}
 
-		_ = tx.Respond(200, "OK", nil)
+		_ = tx.RespondStatus(200, "OK")
 	})
 	server.OnDialog(func(dialog *websip.Dialog) {
 		log.Printf("new dialog received: id=%s", dialog.ID())

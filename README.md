@@ -63,10 +63,12 @@ dialog, _, err := client.Invite(ctx,
 application/sdp` automatically. An incoming server dialog can answer with
 `dialog.Answer(sdp)`, which sends `200 OK` with the SDP answer.
 
-`Server.OnRegister` receives a `RegisterTransaction`; calling
-`tx.Respond(200, "OK")` automatically includes the standard WebSIP
-`Supported`, `Allow`, and `Expires` response headers. Custom headers, such as
-`WWW-Authenticate` for a challenge, can be passed to `Respond`.
+`Server.OnRegister` receives a `RegisterTransaction`. Its `Respond(res)` method
+matches sipgo's `ServerTransaction` API and automatically includes the standard
+WebSIP `Supported`, `Allow`, and `Expires` response headers. For a concise
+no-body response, use `RespondStatus(200, "OK")`; custom headers, such as
+`WWW-Authenticate` for a challenge, can be added to the response before
+calling `Respond`.
 
 For an HTTP WebSocket endpoint, create one server handle, install its handlers,
 and mount `server.ServeHTTP` on your `http.ServeMux`. The standard

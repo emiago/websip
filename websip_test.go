@@ -39,7 +39,8 @@ func TestRegisterAndReady(t *testing.T) {
 	c := newClientWithConn(clientConn, WithIdentity(sip.Uri{Scheme: "sip", User: "alice", Host: "example.com"}))
 	s := NewServerWithConn(serverConn)
 	s.OnRegister(func(tx *RegisterTransaction) {
-		if err := tx.Respond(200, "OK", nil); err != nil {
+		res := sip.NewResponseFromRequest(tx.Request, 200, "OK", nil)
+		if err := tx.Respond(res); err != nil {
 			t.Errorf("respond: %v", err)
 		}
 	})

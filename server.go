@@ -35,7 +35,29 @@ type RegisterTransaction struct {
 	*Transaction
 }
 
-func (tx *RegisterTransaction) Respond(status int, reason string, headers ...sip.Header) error {
+// Respond sends an explicitly constructed response, matching sipgo's
+// ServerTransaction.Respond signature. The response is correlated to the
+// REGISTER transaction by copying its TID when needed, and standard WebSIP
+// registration headers are added if absent.
+func (tx *RegisterTransaction) Respond(res *sip.Response) error {
+	if tx == nil || tx.Transaction == nil {
+		return ErrInvalidMessage
+	}
+	if res == nil {
+		return ErrInvalidMessage
+	}
+	for _, header := range registerResponseHeaders(nil) {
+		if headerValue(res, header.Name()) == "" {
+			res.AppendHeader(header)
+		}
+	}
+	return tx.Transaction.WriteResponse(res)
+}
+
+// RespondStatus is the convenience form for creating a no-body REGISTER
+// response. Use Respond when a caller needs to provide a complete SIP
+// response, as with sipgo's ServerTransaction API.
+func (tx *RegisterTransaction) RespondStatus(status int, reason string, headers ...sip.Header) error {
 	if tx == nil || tx.Transaction == nil {
 		return ErrInvalidMessage
 	}
